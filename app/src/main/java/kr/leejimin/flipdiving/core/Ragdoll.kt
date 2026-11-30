@@ -190,15 +190,24 @@ class Ragdoll private constructor(
 
     private fun collide(h: Float) {
         for (p in points) {
+            var dx = p.pos.x - p.prev.x
+            var dy = p.pos.y - p.prev.y
+            // A hard cap on per-step displacement keeps the constraints from pumping energy.
+            val speed = kotlin.math.sqrt(dx * dx + dy * dy)
+            if (speed > 0.2f) {
+                val k = 0.2f / speed
+                dx *= k
+                dy *= k
+                p.prev = Vec2(p.pos.x - dx, p.pos.y - dy)
+            }
             if (p.pos.y < -2.2f) {
                 p.pos = Vec2(p.pos.x, -2.2f)
-                p.prev = Vec2(p.prev.x, -2.2f + h * 0.2f)
+                p.prev = Vec2(p.pos.x - dx * 0.7f, -2.2f)
             }
             if (p.pos.y < 0.02f) {
-                val vy = p.pos.y - p.prev.y
-                val vx = p.pos.x - p.prev.x
+                // The surface kills vertical motion (water, not a trampoline) but lets the body slide.
                 p.pos = Vec2(p.pos.x, 0.02f)
-                p.prev = Vec2(p.pos.x - vx * 0.72f, 0.02f + vy * 0.34f)
+                p.prev = Vec2(p.pos.x - dx * 0.72f, 0.02f)
             }
         }
     }

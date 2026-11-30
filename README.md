@@ -4,7 +4,7 @@
 
 ## 바로 설치
 
-**[최신 APK 다운로드](https://github.com/Samdasoo1076/flip-diving/releases/latest)** → `app-debug.apk`를 폰에서 열고 "출처를 알 수 없는 앱 설치"를 허용하면 됩니다. (Android 8.0 이상)
+**[최신 APK 다운로드](https://github.com/Samdasoo1076/flip-diving-/releases/latest)** → `app-debug.apk`를 폰에서 열고 "출처를 알 수 없는 앱 설치"를 허용하면 됩니다. (Android 8.0 이상)
 
 ## 무엇을 만들었나
 

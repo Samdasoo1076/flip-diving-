@@ -1,6 +1,6 @@
 # 설치 안내 (Android)
 
-1. 폰에서 [Releases](https://github.com/Samdasoo1076/flip-diving/releases/latest) 페이지를 열고 `app-debug.apk`를 다운로드합니다.
+1. 폰에서 [Releases](https://github.com/Samdasoo1076/flip-diving-/releases/latest) 페이지를 열고 `app-debug.apk`를 다운로드합니다.
 2. 다운로드 알림을 누르거나 파일 관리자에서 APK를 실행합니다.
 3. "출처를 알 수 없는 앱 설치" 안내가 나오면 **설정 → 허용** 후 다시 설치합니다.
 4. 설치 후 홈 화면의 **Flip Diving** 아이콘으로 실행합니다.
