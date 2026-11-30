@@ -7,6 +7,7 @@ import kr.leejimin.flipdiving.gl.Scene3D
 /** GLSurfaceView that renders the 3D scene and forwards frames to the game view. */
 class GameGLView(context: Context, private val host: GameView) : GLSurfaceView(context) {
     private val scene = Scene3D()
+    @Volatile private var reportedFailure = false
 
     init {
         setEGLContextClientVersion(2)
@@ -23,7 +24,10 @@ class GameGLView(context: Context, private val host: GameView) : GLSurfaceView(c
             try {
                 scene.onSurfaceCreated()
             } catch (error: Throwable) {
-                CrashLog.record(context, error)
+                if (!reportedFailure) {
+                    reportedFailure = true
+                    CrashLog.record(context, error)
+                }
                 host.onGlFailure(error)
             }
             lastFrame = System.nanoTime()

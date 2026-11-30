@@ -83,6 +83,7 @@ class GameView(context: Context) : FrameLayout(context) {
     private var downY = 0f
     private var moved = false
 
+    private var tickFailureReported = false
     private var particleBuffer = FloatArray(0)
     private var particleCount = 0
 
@@ -96,7 +97,10 @@ class GameView(context: Context) : FrameLayout(context) {
             try {
                 synchronized(lock) { tick(dt) }
             } catch (error: Throwable) {
-                CrashLog.record(context, error)
+                if (!tickFailureReported) {
+                    tickFailureReported = true
+                    CrashLog.record(context, error)
+                }
             }
             hud.invalidate()
             postOnAnimation(this)
