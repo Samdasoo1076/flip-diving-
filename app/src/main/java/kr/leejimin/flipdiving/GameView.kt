@@ -79,7 +79,6 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         keepScreenOn = true
         sfx.enabled = progress.soundOn
         sfx.prepare()
-        setBackgroundColor(Color.BLACK)
     }
 
     // ---- surface lifecycle -------------------------------------------------------------
@@ -123,14 +122,19 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             lastFrame = now
             if (dt > 0.05f) dt = 0.05f
             if (dt < 0f) dt = 0f
-            synchronized(lock) { update(dt) }
+            try {
+                synchronized(lock) { update(dt) }
+            } catch (error: Throwable) {
+                CrashLog.record(context, error)
+            }
             val h = holder
             if (h.surface.isValid) {
                 var canvas: Canvas? = null
                 try {
                     canvas = h.lockCanvas()
                     if (canvas != null) synchronized(lock) { drawFrame(canvas) }
-                } catch (ignored: Throwable) {
+                } catch (error: Throwable) {
+                    CrashLog.record(context, error)
                 } finally {
                     if (canvas != null) try {
                         h.unlockCanvasAndPost(canvas)

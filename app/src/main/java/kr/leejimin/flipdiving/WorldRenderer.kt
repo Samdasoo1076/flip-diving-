@@ -48,10 +48,10 @@ class Floater(
 
 /** Screen-space camera: world metres -> pixels. The waterline sits at a fixed screen height. */
 class Camera(val width: Float, val height: Float, val zoneCenter: Float, stepHeight: Float) {
-    val waterY = height * 0.78f
-    val visibleWidth = max(14f, 1.35f * (zoneCenter + 4.5f))
+    val waterY = height * 0.74f
+    val visibleWidth = max(13.5f, 1.3f * (zoneCenter + 4.2f))
     /** The landing zone sits at ~76% of the screen so the buoys and the cliff both stay visible. */
-    val centerX = zoneCenter - 0.26f * visibleWidth
+    val centerX = zoneCenter - 0.27f * visibleWidth
     var scale = width / visibleWidth
 
     init {
@@ -102,6 +102,7 @@ class WorldRenderer(private val density: Float) {
     ) {
         val cam = Camera(canvas.width.toFloat(), canvas.height.toFloat(), session.zoneCenter, session.step.height)
         drawBackground(canvas, session, cam)
+        drawBirds(canvas, cam, time)
         drawWater(canvas, session.map.theme, cam, time)
         drawBuoys(canvas, session, cam, time)
         drawCoins(canvas, session, cam, time)
@@ -164,6 +165,7 @@ class WorldRenderer(private val density: Float) {
         }
 
         drawHorizon(canvas, session, cam, theme)
+        if (session.map.id != MapId.TRAMPOLINE) drawSailboat(canvas, cam, theme)
 
         when (session.map.id) {
             MapId.CLIFF -> drawCliff(canvas, cam, session.step, theme)
@@ -293,11 +295,38 @@ class WorldRenderer(private val density: Float) {
             canvas.drawCircle(cx, cy, cam.m(1.3f + random.nextFloat() * 1.4f), fill)
         }
 
-        // trunk
+        // roots
+        fill.color = theme.rockDark
+        val rootL = Path()
+        rootL.moveTo(trunkLeft, bottom - cam.m(6f))
+        rootL.lineTo(trunkLeft - cam.m(4.5f), bottom)
+        rootL.lineTo(trunkLeft + cam.m(1.5f), bottom)
+        rootL.close()
+        canvas.drawPath(rootL, fill)
+        val rootR = Path()
+        rootR.moveTo(edge, bottom - cam.m(5f))
+        rootR.lineTo(edge + cam.m(4f), bottom)
+        rootR.lineTo(edge - cam.m(1.2f), bottom)
+        rootR.close()
+        canvas.drawPath(rootR, fill)
+
+        // tapered trunk
         fill.color = theme.rockMid
-        canvas.drawRect(RectF(trunkLeft, top, edge, bottom), fill)
+        val trunk = Path()
+        trunk.moveTo(trunkLeft, top)
+        trunk.lineTo(edge, top)
+        trunk.lineTo(edge + cam.m(0.7f), bottom)
+        trunk.lineTo(trunkLeft - cam.m(1.8f), bottom)
+        trunk.close()
+        canvas.drawPath(trunk, fill)
         fill.color = theme.rockLight
-        canvas.drawRect(RectF(trunkLeft, top, trunkLeft + cam.m(1.4f), bottom), fill)
+        val highlight = Path()
+        highlight.moveTo(trunkLeft, top)
+        highlight.lineTo(trunkLeft + cam.m(1.3f), top)
+        highlight.lineTo(trunkLeft - cam.m(0.2f), bottom)
+        highlight.lineTo(trunkLeft - cam.m(1.5f), bottom)
+        highlight.close()
+        canvas.drawPath(highlight, fill)
         line.color = withAlpha(theme.rockDark, 170)
         line.strokeWidth = cam.m(0.08f).coerceAtLeast(2f)
         var by = top + cam.m(2f)
@@ -366,8 +395,15 @@ class WorldRenderer(private val density: Float) {
         val winH = cam.m(2.2f)
         canvas.drawRect(RectF(left + cam.m(1.6f), top + cam.m(3f), left + cam.m(1.6f) + winW, top + cam.m(3f) + winH), fill)
         canvas.drawCircle(left + cam.m(1.6f) + winW / 2, top + cam.m(3f), winW / 2, fill)
-        // flag
-        val poleX = left + cam.m(1.4f)
+        // second window on the visible right side
+        fill.color = withAlpha(theme.rockDark, 190)
+        val win2L = edge - cam.m(2.6f)
+        val win2T = top + cam.m(2.4f)
+        canvas.drawRect(RectF(win2L, win2T, win2L + cam.m(1.1f), win2T + cam.m(2.0f)), fill)
+        canvas.drawCircle(win2L + cam.m(0.55f), win2T, cam.m(0.55f), fill)
+
+        // flag on the visible corner
+        val poleX = edge - cam.m(1.7f)
         line.color = 0xFF3B2C22.toInt()
         line.strokeWidth = cam.m(0.07f).coerceAtLeast(2f)
         canvas.drawLine(poleX, top - cam.m(0.8f), poleX, top - cam.m(4.6f), line)
@@ -518,8 +554,8 @@ class WorldRenderer(private val density: Float) {
     }
 
     private fun drawBuoy(canvas: Canvas, x: Float, surface: Float, cam: Camera, time: Float, seed: Int) {
-        val bob = sin(time * 2.2f + seed) * cam.m(0.06f)
-        val r = cam.m(0.34f)
+        val bob = sin(time * 2.2f + seed) * cam.m(0.07f)
+        val r = cam.m(0.42f)
         val cy = surface - r * 0.5f + bob
         fill.color = 0xFFE63B3B.toInt()
         canvas.drawCircle(x, cy, r, fill)
@@ -532,6 +568,62 @@ class WorldRenderer(private val density: Float) {
         canvas.drawRect(x - r * 0.08f, cy - r, x + r * 0.08f, cy + r, fill)
         fill.color = withAlpha(0xFFFFFFFF.toInt(), 120)
         canvas.drawCircle(x - r * 0.35f, cy - r * 0.4f, r * 0.22f, fill)
+        // little flag pole
+        line.color = 0xFF3A3A3A.toInt()
+        line.strokeWidth = cam.m(0.05f).coerceAtLeast(1.5f)
+        canvas.drawLine(x, cy - r, x, cy - r * 1.9f, line)
+        val flag = Path()
+        flag.moveTo(x, cy - r * 1.9f)
+        flag.lineTo(x + r * 0.85f, cy - r * 1.65f)
+        flag.lineTo(x, cy - r * 1.4f)
+        flag.close()
+        fill.color = 0xFFFFC94D.toInt()
+        canvas.drawPath(flag, fill)
+    }
+
+    private fun drawBirds(canvas: Canvas, cam: Camera, time: Float) {
+        val w = canvas.width.toFloat()
+        val h = canvas.height.toFloat()
+        line.color = withAlpha(0xFF1E3A4B.toInt(), 150)
+        line.strokeWidth = cam.m(0.06f).coerceAtLeast(2f)
+        for (i in 0 until 5) {
+            val x = w * ((0.08f + 0.19f * i + time * 0.004f) % 1f)
+            val y = h * (0.09f + 0.045f * (i % 3)) + sin(time * 0.6f + i) * cam.m(0.25f)
+            val size = cam.m(0.28f + 0.06f * (i % 3))
+            canvas.drawLine(x - size, y, x, y - size * 0.5f, line)
+            canvas.drawLine(x, y - size * 0.5f, x + size, y, line)
+            canvas.drawLine(x - size * 0.55f, y + size * 0.15f, x + size * 0.55f, y + size * 0.15f, line)
+        }
+    }
+
+    private fun drawSailboat(canvas: Canvas, cam: Camera, theme: MapTheme) {
+        val w = canvas.width.toFloat()
+        val x = w * 0.63f
+        val y = cam.sy(0f) - cam.m(0.15f)
+        val hull = Path()
+        hull.moveTo(x - cam.m(0.9f), y)
+        hull.lineTo(x + cam.m(0.9f), y)
+        hull.lineTo(x + cam.m(0.55f), y + cam.m(0.32f))
+        hull.lineTo(x - cam.m(0.55f), y + cam.m(0.32f))
+        hull.close()
+        fill.color = withAlpha(0xFFFFFFFF.toInt(), 225)
+        canvas.drawPath(hull, fill)
+        fill.color = withAlpha(0xFFFFFFFF.toInt(), 235)
+        val sail = Path()
+        sail.moveTo(x, y - cam.m(2.2f))
+        sail.lineTo(x + cam.m(1.15f), y - cam.m(0.2f))
+        sail.lineTo(x, y - cam.m(0.2f))
+        sail.close()
+        canvas.drawPath(sail, fill)
+        val sail2 = Path()
+        sail2.moveTo(x - cam.m(0.15f), y - cam.m(1.9f))
+        sail2.lineTo(x - cam.m(0.15f), y - cam.m(0.2f))
+        sail2.lineTo(x - cam.m(1.0f), y - cam.m(0.2f))
+        sail2.close()
+        canvas.drawPath(sail2, fill)
+        line.color = withAlpha(theme.rockDark, 160)
+        line.strokeWidth = cam.m(0.05f).coerceAtLeast(1.5f)
+        canvas.drawLine(x, y - cam.m(2.2f), x, y, line)
     }
 
     private fun drawCoins(canvas: Canvas, session: GameSession, cam: Camera, time: Float) {
@@ -600,7 +692,7 @@ class WorldRenderer(private val density: Float) {
 
     private fun drawDiver(canvas: Canvas, pose: Pose, spec: DiverSpec, cam: Camera, time: Float) {
         val look = lookFor(spec.id)
-        val k = cam.scale * pose.scale * 1.32f
+        val k = cam.scale * pose.scale * 1.75f
         fun p(v: kr.leejimin.flipdiving.core.Vec2) = Pair(cam.sx(v.x), cam.sy(v.y))
         fun len(a: Float) = a * k
 

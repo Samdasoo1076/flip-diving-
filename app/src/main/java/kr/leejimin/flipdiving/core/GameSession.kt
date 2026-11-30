@@ -164,10 +164,11 @@ class GameSession(
             val p = DivePhysics.positionAt(step, launch, total * fraction)
             coins += Coin(Vec2(p.x, p.y + 0.55f))
         }
-        // Two bonus coins hanging just above the apex.
-        val apex = DivePhysics.apexHeight(step, launch)
-        coins += Coin(Vec2(zoneCenter - 1.2f, apex + 0.4f))
-        coins += Coin(Vec2(zoneCenter + 1.2f, apex + 0.4f))
+        // Two bonus coins hanging just above the apex of the reference arc.
+        val apexTime = launch.vy / DivePhysics.GRAVITY
+        val apex = DivePhysics.positionAt(step, launch, apexTime)
+        coins += Coin(Vec2(apex.x - 0.9f, apex.y + 0.5f))
+        coins += Coin(Vec2(apex.x + 0.9f, apex.y + 0.5f))
     }
 
     /** Screen x is a 0..1 fraction, used to choose a backflip on the left side of the screen. */
@@ -340,7 +341,8 @@ class GameSession(
         lastScore = null
         val pose = Poser.pose(
             if (tuckAmount > 0.5f) PoseKind.TUCK else PoseKind.LAYOUT,
-            Vec2(diverPos.x, Math.max(diverPos.y, 0.4f)),
+            // Spawn just above the splash so the body falls in instead of being pushed out of the water.
+            Vec2(diverPos.x, 1.15f),
             bodyAngle,
             spec,
         )
