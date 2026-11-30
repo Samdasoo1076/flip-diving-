@@ -1,0 +1,73 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-main
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Rename artifact
+        run: cp app/build/outputs/apk/debug/app-debug.apk app-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flip-diving-debug-apk
+          path: app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Unit test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Flip Diving v1.0.0
+          make_latest: true
+          files: app-debug.apk
+          body: |
+            원터치 물리 다이빙 게임 **Flip Diving** v1.0.0
+
+            - 2D 관절 래그돌 물리 · PERFECT/GOOD/OK 입수 판정
+            - 맵 4종(바다 절벽 · 거대 나무 · 중세 성 · 트램펄린 풀)
+            - 다이버 4종(무게·점프력·회전 토크가 실제로 다름)
+            - 스핀 머신으로 트릭·다이버·맵 해금
+            - 절차적 PCM 사운드 (외부 음원 없음)
+            - 광고·결제·서버 없음, 오프라인 로컬 저장
+
+            아래 `app-debug.apk`를 내려받아 설치하세요 (Android 8.0+).
