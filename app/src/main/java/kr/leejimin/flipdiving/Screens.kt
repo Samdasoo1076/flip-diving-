@@ -56,89 +56,35 @@ internal fun GameView.drawBackgroundWash(canvas: Canvas, u: Ui) {
 // ---- menu ----------------------------------------------------------------------------
 
 internal fun GameView.drawMenuScreen(canvas: Canvas, u: Ui) {
-    val theme = Maps.of(progress.selectedMap).theme
     val w = u.width
     val h = u.height
 
-    val sky = Paint().apply {
-        shader = LinearGradient(0f, 0f, 0f, h * 0.8f, theme.skyTop, theme.skyBottom, Shader.TileMode.CLAMP)
-    }
-    canvas.drawRect(0f, 0f, w, h, sky)
-
-    val sunX = w * 0.78f
-    val sunY = h * 0.15f
-    val glow = Paint().apply {
-        shader = RadialGradient(
-            sunX, sunY, w * 0.5f,
-            intArrayOf(WorldRenderer.withAlpha(theme.sun, 120), WorldRenderer.withAlpha(theme.sun, 0)),
-            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+    // The 3D cliff scene renders behind this overlay: just a soft scrim for legibility.
+    val scrim = Paint().apply {
+        shader = LinearGradient(
+            0f, 0f, 0f, h * 0.62f,
+            intArrayOf(0xDD061420.toInt(), 0x33061420, 0x00000000),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
         )
     }
-    canvas.drawCircle(sunX, sunY, w * 0.5f, glow)
-    val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.sun }
-    canvas.drawCircle(sunX, sunY, w * 0.085f, sunPaint)
-
-    // clouds
-    val cloud = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99FFFFFF.toInt() }
-    canvas.drawOval(RectF(w * 0.05f, h * 0.09f, w * 0.38f, h * 0.125f), cloud)
-    canvas.drawOval(RectF(w * 0.14f, h * 0.065f, w * 0.45f, h * 0.105f), cloud)
-    canvas.drawOval(RectF(w * 0.6f, h * 0.2f, w * 0.86f, h * 0.228f), cloud)
-
-    // sea
-    val waterTop = h * 0.62f
-    val water = Paint().apply {
-        shader = LinearGradient(0f, waterTop, 0f, h, theme.waterTop, theme.waterDeep, Shader.TileMode.CLAMP)
+    canvas.drawRect(0f, 0f, w, h * 0.62f, scrim)
+    val bottom = Paint().apply {
+        shader = LinearGradient(0f, h * 0.55f, 0f, h, intArrayOf(0x00000000, 0xCC061420.toInt()), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
     }
-    canvas.drawRect(0f, waterTop, w, h, water)
-    val wave = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = u.px(4f)
-        color = WorldRenderer.withAlpha(theme.foam, 190)
-    }
-    for (band in 0 until 3) {
-        val path = Path()
-        val y = waterTop + u.px(10f) + band * u.px(26f)
-        path.moveTo(0f, y)
-        var x = 0f
-        while (x <= w) {
-            path.lineTo(x, y + sin(x / w * 8f + time * (1.2f + band * 0.3f) + band) * u.px(7f))
-            x += w / 40f
-        }
-        wave.color = WorldRenderer.withAlpha(theme.foam, if (band == 0) 200 else 70)
-        canvas.drawPath(path, wave)
-    }
-
-    // cliff silhouette on the left with a diver
-    val cliff = Path()
-    cliff.moveTo(0f, h * 0.55f)
-    cliff.lineTo(w * 0.34f, h * 0.58f)
-    cliff.lineTo(w * 0.30f, h * 0.66f)
-    cliff.lineTo(w * 0.20f, h * 0.70f)
-    cliff.lineTo(w * 0.12f, h * 0.80f)
-    cliff.lineTo(0f, h * 0.86f)
-    cliff.close()
-    val rock = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = WorldRenderer.shade(theme.rockDark, 0.85f) }
-    canvas.drawPath(cliff, rock)
-    val grass = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.foliage }
-    canvas.drawRect(RectF(0f, h * 0.55f, w * 0.34f, h * 0.562f), grass)
-
-    drawMenuDiver(canvas, u, w * 0.29f, h * 0.545f)
+    canvas.drawRect(0f, h * 0.55f, w, h, bottom)
 
     // title
     u.text(canvas, "FLIP", u.pad, h * 0.185f, 138f, Palette.WHITE, Paint.Align.LEFT, u.titleFace, shadow = true, letterSpacing = 0.02f)
     u.text(canvas, "DIVING", u.pad, h * 0.30f, 138f, Palette.CORAL, Paint.Align.LEFT, u.titleFace, shadow = true, letterSpacing = 0.02f)
-    u.text(canvas, "원터치 물리 다이빙", u.pad + u.px(4f), h * 0.365f, 34f, Palette.WHITE, Paint.Align.LEFT, u.bodyFace, shadow = true)
+    u.text(canvas, "3D 원터치 물리 다이빙", u.pad + u.px(4f), h * 0.365f, 34f, Palette.WHITE, Paint.Align.LEFT, u.bodyFace, shadow = true)
 
-    // chips
     u.chip(canvas, w - u.pad, u.px(80f), formatCoins(progress.coins), "coin")
     val bestLabel = "최고 ${String.format("%,d", progress.bestScore)}"
     u.chip(canvas, u.pad + u.textWidth(bestLabel, 34f) + u.px(96f), u.px(80f), bestLabel, "star")
 
-    // selection summary
     val summary = "${progress.diverSpec.name}  ·  ${progress.mapSpec.name}"
     u.text(canvas, summary, w / 2f, h * 0.462f, 30f, 0xE6FFFFFF.toInt(), Paint.Align.CENTER, u.bodyFace, shadow = true)
 
-    // buttons
     for (hot in menuHots()) {
         when (hot.id) {
             "play" -> u.button(canvas, hot.rect, "다이빙 시작", Palette.CORAL, Palette.WHITE, 46f)
@@ -149,7 +95,7 @@ internal fun GameView.drawMenuScreen(canvas: Canvas, u: Ui) {
                     "spin" -> "뽑기"
                     else -> "설정"
                 }
-                u.round(canvas, hot.rect, u.px(22f), 0xB3102030.toInt())
+                u.round(canvas, hot.rect, u.px(22f), 0xCC102030.toInt())
                 u.roundStroke(canvas, hot.rect, u.px(22f), 0x40FFFFFF, 2f)
                 menuIcon(canvas, u, hot.id, hot.rect.centerX(), hot.rect.top + hot.rect.height() * 0.36f)
                 u.text(canvas, label, hot.rect.centerX(), hot.rect.bottom - u.px(20f), 27f, Palette.WHITE, Paint.Align.CENTER, u.boldFace)
@@ -157,8 +103,7 @@ internal fun GameView.drawMenuScreen(canvas: Canvas, u: Ui) {
         }
     }
     u.text(canvas, "조작법 보기", w / 2f, h * 0.765f, 27f, 0xCCFFFFFF.toInt(), Paint.Align.CENTER, u.bodyFace)
-
-    u.text(canvas, "v1.0.0 · 광고 없음 · 오프라인", w / 2f, h - u.px(30f), 22f, 0x88FFFFFF.toInt(), Paint.Align.CENTER, u.bodyFace)
+    u.text(canvas, "v2.0.0 · 광고 없음 · 오프라인", w / 2f, h - u.px(30f), 22f, 0x88FFFFFF.toInt(), Paint.Align.CENTER, u.bodyFace)
     toast?.let { drawToast(canvas, u, it) }
 }
 

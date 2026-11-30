@@ -115,6 +115,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         hideSystemUi()
+        gameView?.onResume()
     }
 
     override fun onPause() {

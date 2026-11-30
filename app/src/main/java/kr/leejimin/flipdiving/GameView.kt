@@ -2,14 +2,15 @@ package kr.leejimin.flipdiving
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
+import android.view.Choreographer
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.View
+import android.widget.FrameLayout
 import kr.leejimin.flipdiving.core.DiverId
+import kr.leejimin.flipdiving.core.Divers
 import kr.leejimin.flipdiving.core.GameEvent
 import kr.leejimin.flipdiving.core.GameSession
 import kr.leejimin.flipdiving.core.MapId
@@ -19,18 +20,27 @@ import kr.leejimin.flipdiving.core.Prize
 import kr.leejimin.flipdiving.core.Progress
 import kr.leejimin.flipdiving.core.Rng
 import kr.leejimin.flipdiving.core.SpinMachine
-import kr.leejimin.flipdiving.core.Tricks
-import kotlin.math.PI
+import kr.leejimin.flipdiving.core.TrickKind
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 
 class Hot(val id: String, val rect: RectF)
 
-class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
+class Particle3(
+    var x: Float, var y: Float, var z: Float,
+    var vx: Float, var vy: Float, var vz: Float,
+    var life: Float, var maxLife: Float,
+    var size: Float, var color: Int,
+    var gravity: Float = -13f, var drag: Float = 0.9f,
+)
+
+/**
+ * Hosts the 3D scene (GLSurfaceView) and the 2D HUD (a transparent Canvas view) and owns all the
+ * game state, input and persistence.
+ */
+class GameView(context: Context) : FrameLayout(context) {
 
     enum class Screen { MENU, PLAY, DIVERS, MAPS, SPIN, SETTINGS, HOWTO }
 
@@ -38,11 +48,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     internal var progress: Progress = store.load()
     internal var screen: Screen = Screen.MENU
     internal var session: GameSession? = null
+    private var backdrop: GameSession = GameSession(progress, Maps.of(progress.selectedMap), Divers.of(progress.selectedDiver), 11L)
     internal var ui: Ui? = null
-    internal val world = WorldRenderer(resources.displayMetrics.density)
     internal val sfx = Sfx()
-    internal val particles = ArrayList<Particle>()
-    internal val floaters = ArrayList<Floater>()
+    internal val particles = ArrayList<Particle3>()
     internal val rng = Rng(System.currentTimeMillis())
 
     internal var time = 0f
@@ -60,97 +69,139 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private val wheelDuration = 3.4f
     private var lastTickSector = -1
     internal var wheelPrize: Prize? = null
+    internal var glFailure: String? = null
 
-    private var thread: Thread? = null
-    @Volatile private var running = false
-    private var lastFrame = 0L
-    private var lastPhase = Phase.READY
     private val lock = Any()
+    private val gl: GameGLView
+    private val hud: HudView
+    private var lastTick = 0L
+    private var lastPhase = Phase.READY
+    private var finishingHandled = false
 
     private var touchDown = false
     private var downX = 0f
     private var downY = 0f
     private var moved = false
 
+    private var particleBuffer = FloatArray(0)
+    private var particleCount = 0
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            val now = System.nanoTime()
+            var dt = (now - lastTick) / 1_000_000_000f
+            lastTick = now
+            if (dt > 0.05f) dt = 0.05f
+            if (dt < 0f) dt = 0f
+            try {
+                synchronized(lock) { tick(dt) }
+            } catch (error: Throwable) {
+                CrashLog.record(context, error)
+            }
+            hud.invalidate()
+            postOnAnimation(this)
+        }
+    }
+
     init {
-        holder.addCallback(this)
+        setWillNotDraw(true)
         isFocusable = true
         isFocusableInTouchMode = true
         keepScreenOn = true
         sfx.enabled = progress.soundOn
         sfx.prepare()
+
+        gl = GameGLView(context, this)
+        hud = HudView(context)
+        addView(gl, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(hud, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    // ---- surface lifecycle -------------------------------------------------------------
+    // ---- lifecycle ---------------------------------------------------------------------
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        running = true
-        lastFrame = System.nanoTime()
-        thread = Thread(this, "flip-render").also { it.start() }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        lastTick = System.nanoTime()
+        postOnAnimation(ticker)
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        ui = Ui(width.toFloat(), height.toFloat(), resources.displayMetrics.density)
-        world.clearCache()
-    }
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        running = false
-        thread?.let {
-            try {
-                it.join(1200)
-            } catch (ignored: InterruptedException) {
-            }
-        }
-        thread = null
+    override fun onDetachedFromWindow() {
+        removeCallbacks(ticker)
+        super.onDetachedFromWindow()
     }
 
     fun onPause() {
         if (screen == Screen.PLAY && session?.phase != Phase.FINISHED) paused = true
+        gl.onPause()
         save()
+    }
+
+    fun onResume() {
+        gl.onResume()
+        lastTick = System.nanoTime()
     }
 
     fun onDestroy() {
         sfx.release()
-        world.clearCache()
     }
 
-    override fun run() {
-        while (running) {
-            val now = System.nanoTime()
-            var dt = (now - lastFrame) / 1_000_000_000f
-            lastFrame = now
-            if (dt > 0.05f) dt = 0.05f
-            if (dt < 0f) dt = 0f
-            try {
-                synchronized(lock) { update(dt) }
-            } catch (error: Throwable) {
-                CrashLog.record(context, error)
+    fun handleBack(): Boolean {
+        if (screen == Screen.PLAY) {
+            val s = session
+            if (s != null && s.phase != Phase.FINISHED && !paused) {
+                paused = true
+                s.release()
+            } else if (paused) {
+                paused = false
+                screen = Screen.MENU
+                save()
+            } else {
+                screen = Screen.MENU
+                save()
             }
-            val h = holder
-            if (h.surface.isValid) {
-                var canvas: Canvas? = null
-                try {
-                    canvas = h.lockCanvas()
-                    if (canvas != null) synchronized(lock) { drawFrame(canvas) }
-                } catch (error: Throwable) {
-                    CrashLog.record(context, error)
-                } finally {
-                    if (canvas != null) try {
-                        h.unlockCanvasAndPost(canvas)
-                    } catch (ignored: Throwable) {
-                    }
-                }
-            }
-            val frame = 16L
-            val spent = (System.nanoTime() - now) / 1_000_000L
-            if (spent < frame) SystemClock.sleep(frame - spent)
+            return true
         }
+        if (screen != Screen.MENU) {
+            screen = Screen.MENU
+            save()
+            return true
+        }
+        return false
+    }
+
+    // ---- render data -------------------------------------------------------------------
+
+    internal fun onGlFailure(error: Throwable) {
+        glFailure = (error.message ?: error.toString()).take(180)
+    }
+
+    internal fun renderSession(): GameSession {
+        val s = session
+        return if (screen == Screen.PLAY && s != null) s else backdrop
+    }
+
+    internal fun particleData(): FloatArray {
+        val size = particles.size * 8
+        if (particleBuffer.size < size) particleBuffer = FloatArray(size)
+        var i = 0
+        for (p in particles) {
+            val alpha = (p.life / p.maxLife).coerceIn(0f, 1f)
+            particleBuffer[i++] = p.x
+            particleBuffer[i++] = p.y
+            particleBuffer[i++] = p.z
+            particleBuffer[i++] = ((p.color shr 16) and 0xFF) / 255f
+            particleBuffer[i++] = ((p.color shr 8) and 0xFF) / 255f
+            particleBuffer[i++] = (p.color and 0xFF) / 255f
+            particleBuffer[i++] = p.size
+            particleBuffer[i++] = alpha
+        }
+        particleCount = particles.size
+        return particleBuffer
     }
 
     // ---- update ------------------------------------------------------------------------
 
-    private fun update(dt: Float) {
+    private fun tick(dt: Float) {
         time += dt
         if (toastTimer > 0f) {
             toastTimer -= dt
@@ -170,9 +221,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 sfx.play(Sfx.FANFARE)
             }
             lastPhase = s.phase
+        } else if (screen != Screen.PLAY) {
+            backdrop.update(dt)
         }
         updateParticles(dt)
-        updateFloaters(dt)
         updateWheel(dt)
     }
 
@@ -180,14 +232,12 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         when (event) {
             GameEvent.Whoosh -> {
                 sfx.play(Sfx.WHOOSH)
-                val x = s.diverPos.x
                 val y = s.step.height
-                repeat(10) {
-                    particles += Particle(
-                        x + rng.nextFloat() * 0.4f - 0.2f, y + rng.nextFloat() * 0.2f,
-                        -rng.nextFloat() * 1.2f, 0.4f + rng.nextFloat(),
-                        0.4f + rng.nextFloat() * 0.3f, 0.7f,
-                        0.03f + rng.nextFloat() * 0.03f, 0xFFE8F6FF.toInt(), -2f, 2f,
+                repeat(12) {
+                    particles += Particle3(
+                        s.diverPos.x + rng.nextFloat() * 0.5f - 0.25f, y + rng.nextFloat() * 0.2f, rng.nextFloat() * 0.4f - 0.2f,
+                        -rng.nextFloat() * 1.4f, 0.4f + rng.nextFloat(), 0f,
+                        0.45f + rng.nextFloat() * 0.3f, 0.75f, 0.05f, 0xE8F6FF.toInt(), -2f, 2f,
                     )
                 }
             }
@@ -195,35 +245,46 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 sfx.play(Sfx.SPLASH)
                 spawnSplash(s.splashX, s.splashStrength)
             }
+            GameEvent.Underwater -> {
+                repeat(26) {
+                    particles += Particle3(
+                        s.splashX + rng.nextFloat() * 1.6f - 0.8f, -0.2f - rng.nextFloat() * 1.2f, rng.nextFloat() * 1.2f - 0.6f,
+                        0f, 1.2f + rng.nextFloat() * 1.4f, 0f,
+                        0.8f + rng.nextFloat() * 0.6f, 1.4f, 0.06f, 0xEAFBFF.toInt(), 1.2f, 1.2f,
+                    )
+                }
+            }
             GameEvent.BellyFlop -> sfx.play(Sfx.FLOP)
             GameEvent.Perfect -> sfx.play(Sfx.FANFARE)
             GameEvent.Bounce -> sfx.play(Sfx.BOUNCE)
             GameEvent.CoinPickup -> {
                 sfx.play(Sfx.COIN)
-                floaters += Floater(s.diverPos.x, s.diverPos.y + 0.5f, "+${s.coinValue}", 0.9f, 0.9f, Palette.GOLD, 0.55f)
-                repeat(6) {
-                    particles += Particle(
-                        s.diverPos.x, s.diverPos.y, rng.nextFloat() * 2f - 1f, rng.nextFloat() * 2f,
-                        0.35f, 0.35f, 0.05f, Palette.GOLD, -2f, 1f,
+                repeat(7) {
+                    particles += Particle3(
+                        s.diverPos.x, s.diverPos.y, s.diverPos.z,
+                        rng.nextFloat() * 2f - 1f, rng.nextFloat() * 2f, rng.nextFloat() * 2f - 1f,
+                        0.4f, 0.4f, 0.08f, Palette.GOLD, -2f, 1f,
                     )
                 }
             }
+            GameEvent.Surface -> sfx.play(Sfx.SPLASH)
             GameEvent.Cheer, GameEvent.Land -> Unit
         }
     }
 
     private fun spawnSplash(x: Float, strength: Float) {
-        val count = (46 * strength).toInt().coerceIn(18, 80)
+        val count = (52 * strength).toInt().coerceIn(20, 90)
         for (i in 0 until count) {
-            val angle = (PI * (0.12f + 0.76f * rng.nextFloat())).toFloat()
-            val speed = (3.2f + rng.nextFloat() * 6.2f) * strength
-            val vx = cos(angle) * speed * (if (rng.nextBoolean()) 1f else -1f) * 0.55f
-            val vy = sin(angle) * speed
-            particles += Particle(
-                x + (rng.nextFloat() - 0.5f) * 1.4f, 0.15f + rng.nextFloat() * 0.2f,
-                vx, vy, 0.8f + rng.nextFloat() * 0.7f, 1.5f,
+            val angle = (Math.PI * (0.1f + 0.8f * rng.nextFloat())).toFloat()
+            val speed = (3.4f + rng.nextFloat() * 6.5f) * strength
+            particles += Particle3(
+                x + (rng.nextFloat() - 0.5f) * 1.6f, 0.1f + rng.nextFloat() * 0.3f, (rng.nextFloat() - 0.5f) * 1.8f,
+                cos(angle) * speed * (if (rng.nextBoolean()) 1f else -1f) * 0.5f,
+                sin(angle) * speed,
+                (rng.nextFloat() - 0.5f) * 2f,
+                0.9f + rng.nextFloat() * 0.7f, 1.6f,
                 0.05f + rng.nextFloat() * 0.10f,
-                if (rng.nextFloat() < 0.6f) 0xFFFFFFFF.toInt() else 0xFFCFF6FF.toInt(),
+                if (rng.nextFloat() < 0.6f) 0xFFFFFF else 0xCFF6FF,
                 -13f, 0.8f,
             )
         }
@@ -231,19 +292,8 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     private fun showLandingText(s: GameSession) {
         val score = s.lastScore ?: return
-        val color = when (score.quality) {
-            kr.leejimin.flipdiving.core.EntryQuality.PERFECT -> Palette.GOLD
-            kr.leejimin.flipdiving.core.EntryQuality.GOOD -> Palette.GREEN
-            else -> Palette.WHITE
-        }
-        floaters += Floater(s.splashX, 2.6f, score.quality.label, 1.6f, 1.6f, color, 1.1f)
-        floaters += Floater(s.splashX, 1.9f, "+${score.total}", 1.7f, 1.7f, Palette.WHITE, 0.85f)
-        if (score.flips > 0) {
-            floaters += Floater(s.splashX, 1.2f, "${score.flips}x FLIP", 1.7f, 1.7f, Palette.TEAL, 0.6f)
-        }
-        if (score.trickNames.isNotEmpty()) {
-            floaters += Floater(s.splashX, 3.3f, score.trickNames.last(), 1.8f, 1.8f, Palette.CORAL, 0.55f)
-        }
+        toast = "${score.quality.label}  +${score.total}"
+        toastTimer = 1.8f
     }
 
     private fun updateParticles(dt: Float) {
@@ -258,24 +308,16 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             p.vy += p.gravity * dt
             val drag = exp(-p.drag * dt)
             p.vx *= drag
-            p.vy *= drag
+            p.vz *= drag
             p.x += p.vx * dt
             p.y += p.vy * dt
-            if (p.y < 0f && p.vy < 0f) {
+            p.z += p.vz * dt
+            if (p.gravity < 0 && p.y < 0f && p.vy < 0f) {
                 p.y = 0f
                 p.vy *= -0.25f
                 p.vx *= 0.6f
             }
             i++
-        }
-    }
-
-    private fun updateFloaters(dt: Float) {
-        var i = 0
-        while (i < floaters.size) {
-            val f = floaters[i]
-            f.life -= dt
-            if (f.life <= 0f) floaters.removeAt(i) else i++
         }
     }
 
@@ -307,21 +349,22 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     // ---- input -------------------------------------------------------------------------
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        val u = ui ?: return true
-        when (event.actionMasked) {
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touchDown = true
                 moved = false
-                downX = event.x
-                downY = event.y
-                synchronized(lock) { onDown(event.x, event.y) }
+                downX = ev.x
+                downY = ev.y
+                synchronized(lock) { onDown(ev.x, ev.y) }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (abs(event.x - downX) > u.px(30f) || abs(event.y - downY) > u.px(30f)) moved = true
+                val u = ui
+                val threshold = (u?.px(30f) ?: 30f)
+                if (abs(ev.x - downX) > threshold || abs(ev.y - downY) > threshold) moved = true
             }
             MotionEvent.ACTION_UP -> {
-                if (touchDown) synchronized(lock) { onUp(event.x, event.y) }
+                if (touchDown) synchronized(lock) { onUp() }
                 touchDown = false
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -353,6 +396,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 sfx.play(Sfx.CLICK)
                 screen = Screen.MENU
                 resetArmed = false
+                refreshBackdrop()
                 save()
             }
             hit.id == "play" -> startPlay()
@@ -366,8 +410,9 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 when (progress.buyDiver(id)) {
                     kr.leejimin.flipdiving.core.BuyResult.OK -> {
                         sfx.play(Sfx.UNLOCK)
-                        toast = "${kr.leejimin.flipdiving.core.Divers.of(id).name} 해금!"
+                        toast = "${Divers.of(id).name} 해금!"
                         toastTimer = 2.2f
+                        refreshBackdrop()
                     }
                     kr.leejimin.flipdiving.core.BuyResult.NOT_ENOUGH_COINS -> {
                         sfx.play(Sfx.CLICK)
@@ -380,7 +425,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             }
             hit.id.startsWith("pickDiver:") -> {
                 val id = DiverId.entries.firstOrNull { it.key == hit.id.substringAfter(':') } ?: return
-                if (progress.selectDiver(id)) sfx.play(Sfx.CLICK)
+                if (progress.selectDiver(id)) {
+                    sfx.play(Sfx.CLICK)
+                    refreshBackdrop()
+                }
                 save()
             }
             hit.id.startsWith("buyMap:") -> {
@@ -390,6 +438,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                         sfx.play(Sfx.UNLOCK)
                         toast = "${Maps.of(id).name} 해금!"
                         toastTimer = 2.2f
+                        refreshBackdrop()
                     }
                     kr.leejimin.flipdiving.core.BuyResult.NOT_ENOUGH_COINS -> {
                         sfx.play(Sfx.CLICK)
@@ -402,7 +451,11 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             }
             hit.id.startsWith("pickMap:") -> {
                 val id = MapId.entries.firstOrNull { it.key == hit.id.substringAfter(':') } ?: return
-                if (progress.selectMap(id)) sfx.play(Sfx.CLICK)
+                if (progress.selectMap(id)) {
+                    sfx.play(Sfx.CLICK)
+                    refreshBackdrop()
+                    gl.resetWorld()
+                }
                 save()
             }
             hit.id == "spinGo" -> spinWheel()
@@ -418,6 +471,8 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     sfx.enabled = progress.soundOn
                     resetArmed = false
                     store.clear()
+                    refreshBackdrop()
+                    gl.resetWorld()
                     save()
                     toast = "진행을 초기화했어요"
                     toastTimer = 2.4f
@@ -427,17 +482,17 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     sfx.play(Sfx.CLICK)
                 }
             }
-            hit.id == "resetConfirm" -> Unit
         }
     }
 
     private fun handlePlayDown(x: Float, y: Float) {
         val s = session ?: return
+        val u = ui ?: return
         if (s.phase == Phase.FINISHED) {
             val hit = playHots().lastOrNull { it.rect.contains(x, y) } ?: return
             when (hit.id) {
                 "retry" -> { sfx.play(Sfx.CLICK); startPlay() }
-                "menu" -> { sfx.play(Sfx.CLICK); screen = Screen.MENU; save() }
+                "menu" -> { sfx.play(Sfx.CLICK); screen = Screen.MENU; refreshBackdrop(); save() }
                 "divers" -> { sfx.play(Sfx.CLICK); screen = Screen.DIVERS }
             }
             return
@@ -446,21 +501,29 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             val hit = playHots().lastOrNull { it.rect.contains(x, y) } ?: return
             when (hit.id) {
                 "resume" -> { paused = false; sfx.play(Sfx.CLICK) }
-                "quit" -> { paused = false; endRun(); sfx.play(Sfx.CLICK) }
+                "quit" -> {
+                    paused = false
+                    session?.abandonRun()
+                    save()
+                    sfx.play(Sfx.CLICK)
+                }
             }
             return
         }
-        val u = ui ?: return
         if (!progress.tutorialSeen) {
             progress.tutorialSeen = true
             save()
             sfx.play(Sfx.CLICK)
             return
         }
-        // Tap on the pause button area
-        if (x > width - u.px(120f) && y < u.px(190f)) {
+        val trickHot = playHots().firstOrNull { it.id == "trick" }
+        if (trickHot != null && trickHot.rect.contains(x, y)) {
+            cycleTrick()
+            return
+        }
+        if (x > width - u.px(120f) && y < u.px(200f)) {
             paused = true
-            session?.release()
+            s.release()
             sfx.play(Sfx.CLICK)
             return
         }
@@ -471,56 +534,46 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
     }
 
-    private fun onUp(x: Float, y: Float) {
-        if (screen != Screen.PLAY) return
-        if (paused) return
+    private fun onUp() {
+        if (screen != Screen.PLAY || paused) return
         val s = session ?: return
         if (s.phase == Phase.AIMING || s.phase == Phase.FLYING) s.release()
     }
 
-    fun handleBack(): Boolean {
-        if (screen == Screen.PLAY) {
-            val s = session
-            if (s != null && s.phase != Phase.FINISHED && !paused) {
-                paused = true
-                s.release()
-            } else if (paused) {
-                paused = false
-                screen = Screen.MENU
-                save()
-            } else {
-                screen = Screen.MENU
-                save()
-            }
-            return true
-        }
-        if (screen != Screen.MENU) {
-            screen = Screen.MENU
-            save()
-            return true
-        }
-        return false
-    }
-
-    // ---- actions -----------------------------------------------------------------------
+    // ---- actions ------------------------------------------------------------------------
 
     private fun startPlay() {
         val p = progress
         session = GameSession(p, p.mapSpec, p.diverSpec, System.nanoTime())
         lastPhase = Phase.READY
-        particles.clear()
-        floaters.clear()
+        finishingHandled = false
         paused = false
         screen = Screen.PLAY
-        world.clearCache()
+        particles.clear()
+        gl.resetWorld()
         sfx.play(Sfx.CLICK)
     }
 
-    private fun endRun() {
+    private fun refreshBackdrop() {
+        backdrop = GameSession(progress, Maps.of(progress.selectedMap), Divers.of(progress.selectedDiver), 11L)
+    }
+
+    private fun cycleTrick() {
         val s = session ?: return
-        s.abandonRun()
-        save()
-        lastPhase = Phase.FINISHED
+        val available = TrickKind.unlockedIn(progress.unlockedTricks)
+        if (available.size <= 1) {
+            toast = "스핀 머신에서 트릭을 해금하세요"
+            toastTimer = 1.8f
+            return
+        }
+        val index = available.indexOfFirst { it == s.trick }
+        val next = available[(index + 1).mod(available.size)]
+        if (s.selectTrick(next)) {
+            sfx.play(Sfx.CLICK)
+            toast = "트릭: ${next.label}"
+            toastTimer = 1.4f
+            save()
+        }
     }
 
     private fun spinWheel() {
@@ -549,19 +602,37 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         store.save(progress)
     }
 
-    // ---- drawing -----------------------------------------------------------------------
+    // ---- HUD ---------------------------------------------------------------------------
 
-    private fun drawFrame(canvas: Canvas) {
-        val u = ui ?: return
-        canvas.drawColor(Color.BLACK)
-        when (screen) {
-            Screen.MENU -> drawMenu(canvas, u)
-            Screen.DIVERS -> drawDivers(canvas, u)
-            Screen.MAPS -> drawMaps(canvas, u)
-            Screen.SPIN -> drawSpin(canvas, u)
-            Screen.SETTINGS -> drawSettings(canvas, u)
-            Screen.HOWTO -> drawHowto(canvas, u)
-            Screen.PLAY -> drawPlay(canvas, u)
+    private inner class HudView(context: Context) : View(context) {
+        init {
+            setWillNotDraw(false)
+            isClickable = false
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            ui = Ui(w.toFloat(), h.toFloat(), resources.displayMetrics.density)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val u = ui ?: return
+            synchronized(lock) {
+                when (screen) {
+                    Screen.MENU -> drawMenu(canvas, u)
+                    Screen.DIVERS -> drawDivers(canvas, u)
+                    Screen.MAPS -> drawMaps(canvas, u)
+                    Screen.SPIN -> drawSpin(canvas, u)
+                    Screen.SETTINGS -> drawSettings(canvas, u)
+                    Screen.HOWTO -> drawHowto(canvas, u)
+                    Screen.PLAY -> drawPlay(canvas, u)
+                }
+                glFailure?.let { message ->
+                    val bar = RectF(0f, u.height * 0.5f - u.px(60f), u.width, u.height * 0.5f + u.px(60f))
+                    u.rect(canvas, bar.left, bar.top, bar.right, bar.bottom, 0xCC5A1020.toInt())
+                    u.text(canvas, "3D 렌더링 오류: $message", u.width / 2f, u.height * 0.5f, 22f, Palette.WHITE, Paint.Align.CENTER, u.bodyFace)
+                }
+            }
         }
     }
 
@@ -571,40 +642,33 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             screen = Screen.MENU
             return
         }
-        val aiming = s.phase == Phase.AIMING
-        world.draw(canvas, s, time, particles, floaters, aiming)
-        drawHud(canvas, u, s)
+        if (s.phase == Phase.SUBMERGED) {
+            u.rect(canvas, 0f, 0f, u.width, u.height, 0x55206FB0)
+        }
         if (!progress.tutorialSeen) drawTutorial(canvas, u)
+        drawHud(canvas, u, s)
         if (paused) drawPause(canvas, u)
         if (s.phase == Phase.FINISHED && !paused) drawResult(canvas, u, s)
     }
 
-    // ---- HUD ---------------------------------------------------------------------------
-
     private fun drawHud(canvas: Canvas, u: Ui, s: GameSession) {
         val w = u.width
         val h = u.height
-
-        // top gradient for legibility
         val scrim = android.graphics.LinearGradient(
-            0f, 0f, 0f, u.px(260f),
-            intArrayOf(0x88000000.toInt(), 0x00000000), floatArrayOf(0f, 1f),
+            0f, 0f, 0f, u.px(280f),
+            intArrayOf(0x99000000.toInt(), 0x00000000), floatArrayOf(0f, 1f),
             android.graphics.Shader.TileMode.CLAMP,
         )
-        val paint = Paint().apply { shader = scrim }
-        canvas.drawRect(0f, 0f, w, u.px(260f), paint)
+        canvas.drawRect(0f, 0f, w, u.px(280f), Paint().apply { shader = scrim })
 
         u.text(canvas, "SCORE", u.pad, u.px(66f), 26f, Palette.MUTED, Paint.Align.LEFT, u.titleFace, letterSpacing = 0.15f)
         u.text(canvas, String.format("%,d", s.runScore), u.pad, u.px(118f), 54f, Palette.WHITE, Paint.Align.LEFT, u.titleFace, shadow = true)
-
         u.chip(canvas, w - u.pad, u.px(76f), formatCoins(progress.coins), "coin")
 
-        val stepLabel = "${s.step.height.toInt()}m  ·  ${s.stepIndex + 1}/4"
-        u.text(canvas, stepLabel, u.pad, u.px(162f), 30f, Palette.MUTED, Paint.Align.LEFT, u.bodyFace)
+        u.text(canvas, "${s.step.height.toInt()}m  ·  ${s.stepIndex + 1}/4", u.pad, u.px(162f), 30f, Palette.MUTED, Paint.Align.LEFT, u.bodyFace)
         val cycleLabel = if (s.cycle > 0) "사이클 ${s.cycle + 1}  x${String.format("%.1f", 1f + 0.5f * s.cycle)}" else "사이클 1"
         u.text(canvas, cycleLabel, u.pad, u.px(198f), 26f, Palette.TEAL, Paint.Align.LEFT, u.bodyFace)
 
-        // flip counter
         if (s.flips > 0) {
             val pop = 1f + 0.15f * (1f - (s.phaseTimer * 6f).coerceAtMost(1f))
             canvas.save()
@@ -616,49 +680,55 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         // height meter
         val meterX = u.px(34f)
         val top = u.px(300f)
-        val bottom = h * 0.70f
+        val bottom = h * 0.66f
         u.line(canvas, meterX, top, meterX, bottom, 0x66FFFFFF, 4f)
         val maxHeight = Maps.of(s.map.id).steps.last().height + 4f
         val markerY = bottom - (bottom - top) * (s.heightAboveWater / maxHeight).coerceIn(0f, 1f)
         u.circle(canvas, meterX, markerY, u.px(7f), Palette.CORAL)
         u.text(canvas, "${s.heightAboveWater.toInt()}m", meterX + u.px(16f), markerY + u.px(7f), 22f, Palette.WHITE, Paint.Align.LEFT, u.bodyFace)
 
-        // power gauge
+        // trick chip
+        val trickRect = trickRect(u)
+        u.round(canvas, trickRect, u.px(22f), 0xB3081A2B.toInt())
+        u.roundStroke(canvas, trickRect, u.px(22f), 0x44FFFFFF, 2f)
+        u.text(canvas, "트릭", trickRect.left + u.px(22f), trickRect.centerY() + u.px(9f), 24f, Palette.MUTED, Paint.Align.LEFT, u.bodyFace)
+        u.text(canvas, s.trick.label, trickRect.right - u.px(22f), trickRect.centerY() + u.px(10f), 28f, Palette.GOLD, Paint.Align.RIGHT, u.titleFace)
+
+        // power gauge / hints
         if (s.phase == Phase.AIMING || s.phase == Phase.READY) {
             val barW = w * 0.56f
             val barH = u.px(16f)
             val left = (w - barW) / 2f
-            val topBar = h * 0.845f
+            val topBar = h * 0.855f
             val bg = RectF(left, topBar, left + barW, topBar + barH)
             u.round(canvas, bg, barH / 2, 0x66000000)
-            val powerColor = WorldRenderer.mix(Palette.TEAL, Palette.CORAL, s.power)
+            val powerColor = WorldRendererMix.mix(Palette.TEAL, Palette.CORAL, s.power)
             val fillRect = RectF(left, topBar, left + barW * s.power, topBar + barH)
             if (fillRect.width() > 2f) u.round(canvas, fillRect, barH / 2, powerColor)
             u.roundStroke(canvas, bg, barH / 2, 0x88FFFFFF.toInt(), 2f)
             val label = if (s.phase == Phase.AIMING) "눌러서 파워 · 떼면 도약" else "화면을 꾹 눌러 시작"
-            u.text(canvas, label, w / 2f, topBar - u.px(18f), 28f, Palette.WHITE, Paint.Align.CENTER, u.bodyFace, shadow = true)
+            u.text(canvas, label, w / 2f, topBar - u.px(20f), 28f, Palette.WHITE, Paint.Align.CENTER, u.bodyFace, shadow = true)
         } else if (s.phase == Phase.FLYING) {
-            val hint = if (s.tuck) "떼면 펴져요 · 입수 각도 조절" else "꾹 누르면 회전!"
-            u.text(canvas, hint, w / 2f, h * 0.86f, 30f, 0xCCFFFFFF.toInt(), Paint.Align.CENTER, u.bodyFace, shadow = true)
+            val hint = if (s.tuck) "떼면 펴져요 · 회전 브레이크" else "꾹 누르면 몸을 말아 고속 회전!"
+            u.text(canvas, hint, w / 2f, h * 0.87f, 30f, 0xCCFFFFFF.toInt(), Paint.Align.CENTER, u.bodyFace, shadow = true)
+        } else if (s.phase == Phase.SUBMERGED) {
+            u.text(canvas, "입수!", w / 2f, h * 0.87f, 34f, Palette.WHITE, Paint.Align.CENTER, u.titleFace, shadow = true)
         } else if (s.phase == Phase.LANDED) {
-            u.text(canvas, "성공!  탭하면 다음 높이로", w / 2f, h * 0.86f, 30f, Palette.WHITE, Paint.Align.CENTER, u.bodyFace, shadow = true)
+            u.text(canvas, "성공!  탭하면 다음 높이로", w / 2f, h * 0.87f, 30f, Palette.WHITE, Paint.Align.CENTER, u.bodyFace, shadow = true)
         }
 
-        // pause button
+        // pause
         val cx = w - u.px(62f)
         val cy = u.px(182f)
         u.circle(canvas, cx, cy, u.px(30f), 0x66000000)
         u.rect(canvas, cx - u.px(10f), cy - u.px(12f), cx - u.px(4f), cy + u.px(12f), Palette.WHITE)
         u.rect(canvas, cx + u.px(4f), cy - u.px(12f), cx + u.px(10f), cy + u.px(12f), Palette.WHITE)
 
-        // trick badges
-        val badges = s.trickBadges()
-        if (badges.isNotEmpty() && s.phase == Phase.READY) {
-            u.text(canvas, badges.joinToString(" · "), w / 2f, h * 0.93f, 24f, 0x99FFFFFF.toInt(), Paint.Align.CENTER, u.bodyFace)
-        }
-
         toast?.let { drawToast(canvas, u, it) }
     }
+
+    private fun trickRect(u: Ui): RectF =
+        RectF(u.pad, u.height - u.px(210f), u.pad + u.px(310f), u.height - u.px(140f))
 
     internal fun drawToast(canvas: Canvas, u: Ui, message: String) {
         val textW = u.textWidth(message, 32f, u.boldFace)
@@ -672,16 +742,16 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val w = u.width
         val h = u.height
         u.rect(canvas, 0f, 0f, w, h, 0xD9000A14.toInt())
-        val panel = RectF(u.pad, h * 0.22f, w - u.pad, h * 0.78f)
+        val panel = RectF(u.pad, h * 0.20f, w - u.pad, h * 0.80f)
         u.panel(canvas, panel, 40f, 0xF21A3149.toInt())
-        u.text(canvas, "조작법", panel.centerX(), panel.top + u.px(80f), 44f, Palette.GOLD, Paint.Align.CENTER, u.titleFace)
+        u.text(canvas, "조작법", panel.centerX(), panel.top + u.px(76f), 44f, Palette.GOLD, Paint.Align.CENTER, u.titleFace)
         val lines = listOf(
-            "1. 다이빙대에서 꾹 누르면 파워가 차요" to "점선 궤적을 보고 타이밍을 맞춰 떼면 도약!",
-            "2. 공중에서 다시 꾹 누르면 회전" to "왼쪽을 누르면 뒤돌기 (뽑기로 해금)",
-            "3. 떼면 몸을 펴서 회전이 느려져요" to "수직으로 입수해야 PERFECT 판정",
-            "4. 4개 높이를 모두 성공하면" to "부표가 좁아지고 코인 배수가 올라가요",
+            "1. 다이빙대에서 꾹 누르면 파워가 차요" to "점선 궤적을 보고 부표 사이로 떼면 도약!",
+            "2. 공중에서 다시 꾹 누르면 몸을 말아 회전" to "관성이 줄어 빠르게 뱅글뱅글 돕니다",
+            "3. 떼면 몸이 펴지며 회전이 강하게 감속" to "수직 입수 각도를 정밀하게 노려보세요",
+            "4. 트릭 칩을 눌러 앞돌기·뒤돌기·게이너·폭탄" to "4개 높이를 모두 성공하면 부표가 좁아져요",
         )
-        var y = panel.top + u.px(160f)
+        var y = panel.top + u.px(150f)
         for ((head, body) in lines) {
             u.text(canvas, head, panel.left + u.px(44f), y, 32f, Palette.WHITE, Paint.Align.LEFT, u.boldFace)
             y += u.px(38f)
@@ -704,12 +774,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         u.rect(canvas, 0f, 0f, u.width, u.height, 0xC0000A14.toInt())
         val panel = RectF(u.pad * 0.8f, u.height * 0.13f, u.width - u.pad * 0.8f, u.height * 0.9f)
         u.panel(canvas, panel, 40f, 0xF2172E47.toInt())
-
         u.text(canvas, if (s.newBest) "새 최고 기록!" else "라운드 종료", panel.centerX(), panel.top + u.px(66f), 42f, if (s.newBest) Palette.GOLD else Palette.WHITE, Paint.Align.CENTER, u.titleFace)
         u.text(canvas, String.format("%,d", s.runScore), panel.centerX(), panel.top + u.px(170f), 92f, Palette.WHITE, Paint.Align.CENTER, u.titleFace, shadow = true)
         u.text(canvas, "최고 ${String.format("%,d", progress.bestScore)} · ${s.cycle + 1}사이클 ${s.stepIndex + 1}단계", panel.centerX(), panel.top + u.px(216f), 27f, Palette.MUTED, Paint.Align.CENTER, u.bodyFace)
 
-        // summary chips
         val chips = listOf(
             "코인 +${s.runCoins}" to Palette.GOLD,
             "성공 ${s.entries.count { it.success }}회" to Palette.GREEN,
@@ -724,7 +792,6 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             cx = r.right + u.px(12f)
         }
 
-        // dive list
         var y = panel.top + u.px(370f)
         u.text(canvas, "다이브 기록", panel.left + u.px(44f), y, 28f, Palette.MUTED, Paint.Align.LEFT, u.titleFace, letterSpacing = 0.08f)
         y += u.px(52f)
@@ -764,6 +831,8 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             val panel = RectF(u.pad * 1.4f, h * 0.3f, w - u.pad * 1.4f, h * 0.66f)
             list += Hot("resume", RectF(panel.left + u.px(50f), panel.top + u.px(140f), panel.right - u.px(50f), panel.top + u.px(240f)))
             list += Hot("quit", RectF(panel.left + u.px(50f), panel.top + u.px(270f), panel.right - u.px(50f), panel.top + u.px(370f)))
+        } else {
+            list += Hot("trick", trickRect(u))
         }
         return list
     }
@@ -780,10 +849,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val cellW = (w * 0.9f - gap * 3f) / 4f
         for (i in 0 until 4) {
             val left = w * 0.05f + i * (cellW + gap)
-            list += Hot(
-                listOf("divers", "maps", "spin", "settings")[i],
-                RectF(left, rowTop, left + cellW, rowBottom),
-            )
+            list += Hot(listOf("divers", "maps", "spin", "settings")[i], RectF(left, rowTop, left + cellW, rowBottom))
         }
         list += Hot("howto", RectF(w * 0.3f, h * 0.735f, w * 0.7f, h * 0.78f))
         return list
@@ -798,15 +864,12 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         var top = h * 0.15f
         val cardH = h * 0.185f
         val gap = h * 0.012f
-        for (spec in kr.leejimin.flipdiving.core.Divers.all) {
+        for (spec in Divers.all) {
             val card = RectF(w * 0.05f, top, w * 0.95f, top + cardH)
             val owned = spec.id in progress.unlockedDivers
             val button = RectF(card.right - w * 0.26f, card.centerY() - h * 0.032f, card.right - w * 0.035f, card.centerY() + h * 0.032f)
-            if (!owned) {
-                list += Hot("buyDiver:${spec.id.key}", button)
-            } else if (progress.selectedDiver != spec.id) {
-                list += Hot("pickDiver:${spec.id.key}", button)
-            }
+            if (!owned) list += Hot("buyDiver:${spec.id.key}", button)
+            else if (progress.selectedDiver != spec.id) list += Hot("pickDiver:${spec.id.key}", button)
             top += cardH + gap
         }
         return list
@@ -825,11 +888,8 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             val card = RectF(w * 0.05f, top, w * 0.95f, top + cardH)
             val owned = map.id in progress.unlockedMaps
             val button = RectF(card.right - w * 0.26f, card.centerY() - h * 0.032f, card.right - w * 0.035f, card.centerY() + h * 0.032f)
-            if (!owned) {
-                list += Hot("buyMap:${map.id.key}", button)
-            } else if (progress.selectedMap != map.id) {
-                list += Hot("pickMap:${map.id.key}", button)
-            }
+            if (!owned) list += Hot("buyMap:${map.id.key}", button)
+            else if (progress.selectedMap != map.id) list += Hot("pickMap:${map.id.key}", button)
             top += cardH + gap
         }
         return list
@@ -839,22 +899,22 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val u = ui ?: return emptyList()
         val w = u.width
         val h = u.height
-        val list = ArrayList<Hot>()
-        list += Hot("back", RectF(0f, 0f, w * 0.16f, h * 0.1f))
-        list += Hot("spinGo", RectF(w * 0.24f, h * 0.70f, w * 0.76f, h * 0.78f))
-        return list
+        return listOf(
+            Hot("back", RectF(0f, 0f, w * 0.16f, h * 0.1f)),
+            Hot("spinGo", RectF(w * 0.24f, h * 0.70f, w * 0.76f, h * 0.78f)),
+        )
     }
 
     internal fun settingsHots(): List<Hot> {
         val u = ui ?: return emptyList()
         val w = u.width
         val h = u.height
-        val list = ArrayList<Hot>()
-        list += Hot("back", RectF(0f, 0f, w * 0.16f, h * 0.1f))
-        list += Hot("sound", RectF(w * 0.05f, h * 0.2f, w * 0.95f, h * 0.28f))
-        list += Hot("howto", RectF(w * 0.05f, h * 0.30f, w * 0.95f, h * 0.38f))
-        list += Hot("reset", RectF(w * 0.05f, h * 0.40f, w * 0.95f, h * 0.48f))
-        return list
+        return listOf(
+            Hot("back", RectF(0f, 0f, w * 0.16f, h * 0.1f)),
+            Hot("sound", RectF(w * 0.05f, h * 0.2f, w * 0.95f, h * 0.28f)),
+            Hot("howto", RectF(w * 0.05f, h * 0.30f, w * 0.95f, h * 0.38f)),
+            Hot("reset", RectF(w * 0.05f, h * 0.40f, w * 0.95f, h * 0.48f)),
+        )
     }
 
     internal fun howtoHots(): List<Hot> {
@@ -864,7 +924,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
     internal fun formatCoins(value: Int): String = String.format("%,d", value)
 
-    // ---- screen drawings (implemented in Screens.kt) ------------------------------------
+    // ---- screens (Screens.kt) ----------------------------------------------------------
 
     internal fun drawMenu(canvas: Canvas, u: Ui) = drawMenuScreen(canvas, u)
     internal fun drawDivers(canvas: Canvas, u: Ui) = drawDiversScreen(canvas, u)
@@ -872,4 +932,20 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     internal fun drawSpin(canvas: Canvas, u: Ui) = drawSpinScreen(canvas, u)
     internal fun drawSettings(canvas: Canvas, u: Ui) = drawSettingsScreen(canvas, u)
     internal fun drawHowto(canvas: Canvas, u: Ui) = drawHowtoScreen(canvas, u)
+}
+
+/** Small colour helpers used by the HUD. */
+object WorldRendererMix {
+    fun mix(a: Int, b: Int, t: Float): Int {
+        val ar = (a shr 16) and 0xFF
+        val ag = (a shr 8) and 0xFF
+        val ab = a and 0xFF
+        val br = (b shr 16) and 0xFF
+        val bg = (b shr 8) and 0xFF
+        val bb = b and 0xFF
+        val r = (ar + (br - ar) * t).toInt()
+        val g = (ag + (bg - ag) * t).toInt()
+        val bl = (ab + (bb - ab) * t).toInt()
+        return (a and 0xFF000000.toInt()) or (r shl 16) or (g shl 8) or bl
+    }
 }

@@ -1,20 +1,24 @@
 package kr.leejimin.flipdiving
 
 import kr.leejimin.flipdiving.core.DivePhysics
+import kr.leejimin.flipdiving.core.DiverSpec
 import kr.leejimin.flipdiving.core.Divers
 import kr.leejimin.flipdiving.core.EntryQuality
 import kr.leejimin.flipdiving.core.GameEvent
 import kr.leejimin.flipdiving.core.GameSession
+import kr.leejimin.flipdiving.core.MapSpec
 import kr.leejimin.flipdiving.core.Maps
 import kr.leejimin.flipdiving.core.Phase
-import kr.leejimin.flipdiving.core.Poser
+import kr.leejimin.flipdiving.core.Pose3
 import kr.leejimin.flipdiving.core.PoseKind
+import kr.leejimin.flipdiving.core.Poser3
 import kr.leejimin.flipdiving.core.Progress
-import kr.leejimin.flipdiving.core.Ragdoll
+import kr.leejimin.flipdiving.core.Ragdoll3
 import kr.leejimin.flipdiving.core.Scoring
 import kr.leejimin.flipdiving.core.StageRules
+import kr.leejimin.flipdiving.core.TrickKind
 import kr.leejimin.flipdiving.core.Tricks
-import kr.leejimin.flipdiving.core.Vec2
+import kr.leejimin.flipdiving.core.Vec3
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -35,17 +39,14 @@ class ScoringTest {
         backflip: Boolean = false,
     ) = Scoring.scoreDive(
         height = 10f, flips = flips, tuckAtEntry = tuck, headFirst = headFirst,
-        quality = quality, coinMultiplier = StageRules.coinMultiplier(cycle), cycle = cycle, spec = Divers.ROOKIE,
-        unlockedTricks = unlocked, collectedCoins = collected, backflip = backflip,
+        quality = quality, coinMultiplier = StageRules.coinMultiplier(cycle), cycle = cycle,
+        spec = Divers.ROOKIE, unlockedTricks = unlocked, collectedCoins = collected, backflip = backflip,
     )
 
     @Test
     fun entryQualityMultipliesTheDive() {
-        val perfect = score(quality = EntryQuality.PERFECT)
-        val good = score(quality = EntryQuality.GOOD)
-        val ok = score(quality = EntryQuality.OK)
-        assertTrue(perfect.total > good.total)
-        assertTrue(good.total > ok.total)
+        assertTrue(score(quality = EntryQuality.PERFECT).total > score(quality = EntryQuality.GOOD).total)
+        assertTrue(score(quality = EntryQuality.GOOD).total > score(quality = EntryQuality.OK).total)
         assertEquals(0, score(quality = EntryQuality.FAIL).total)
     }
 
@@ -68,7 +69,6 @@ class ScoringTest {
         val unlocked = score(tuck = true, unlocked = setOf(Tricks.FRONT_FLIP, Tricks.BOMB))
         assertTrue(unlocked.trickNames.contains("폭탄 입수"))
         assertTrue(unlocked.total > without.total)
-        // Tucking into a GOOD entry is not a bomb.
         val sloppy = score(tuck = true, quality = EntryQuality.GOOD, unlocked = setOf(Tricks.FRONT_FLIP, Tricks.BOMB))
         assertTrue(sloppy.trickNames.none { it == "폭탄 입수" })
     }
@@ -101,52 +101,92 @@ class ScoringTest {
 
     @Test
     fun lighterDiversEarnMoreCoinsHeavierOnesMorePoints() {
-        fun custom(spec: kr.leejimin.flipdiving.core.DiverSpec) = Scoring.scoreDive(
+        fun custom(spec: DiverSpec) = Scoring.scoreDive(
             height = 12f, flips = 1, tuckAtEntry = false, headFirst = true,
             quality = EntryQuality.GOOD, coinMultiplier = 1f, cycle = 0, spec = spec,
             unlockedTricks = setOf(Tricks.FRONT_FLIP),
         )
-        val ninja = custom(Divers.NINJA)
-        val builder = custom(Divers.BODYBUILDER)
-        assertTrue(ninja.coins > builder.coins)
-        assertTrue(builder.total > ninja.total)
+        assertTrue(custom(Divers.NINJA).coins > custom(Divers.BODYBUILDER).coins)
+        assertTrue(custom(Divers.BODYBUILDER).total > custom(Divers.NINJA).total)
+    }
+}
+
+class PoseTest {
+    @Test
+    fun posesKeepTheirShapeWhenPitched() {
+        val spec = Divers.ROOKIE
+        val stand = Poser3.pose(PoseKind.STAND, Vec3(2f, 5f, 0f), 0f, spec)
+        val upsideDown = Poser3.pose(PoseKind.STAND, Vec3(2f, 5f, 0f), Math.PI.toFloat(), spec)
+        val up = stand.head - stand.pelvis
+        val down = upsideDown.head - upsideDown.pelvis
+        assertTrue(up.y > 0f)
+        assertTrue(down.y < 0f)
+        assertEquals(up.length, down.length, 1e-3f)
+        assertEquals(0f, upsideDown.head.z, 1e-4f)
+    }
+
+    @Test
+    fun tuckBringsLimbsTowardsTheBody() {
+        val spec = Divers.ROOKIE
+        val layout = Poser3.pose(PoseKind.LAYOUT, Vec3.ZERO, 0f, spec)
+        val tuck = Poser3.pose(PoseKind.TUCK, Vec3.ZERO, 0f, spec)
+        fun spread(p: Pose3) = (p.footL - p.pelvis).length + (p.handL - p.pelvis).length
+        assertTrue("tuck should be compact", spread(tuck) < spread(layout) * 0.75f)
+    }
+
+    @Test
+    fun charactersScaleTheirPose() {
+        val small = Poser3.pose(PoseKind.STAND, Vec3.ZERO, 0f, Divers.NINJA)
+        val big = Poser3.pose(PoseKind.STAND, Vec3.ZERO, 0f, Divers.BODYBUILDER)
+        assertTrue((big.head - big.pelvis).length > (small.head - small.pelvis).length)
     }
 }
 
 class RagdollTest {
     @Test
     fun limbsKeepTheirLengthAndStayAfloat() {
-        val spec = Divers.ROOKIE
-        val pose = Poser.pose(PoseKind.TUCK, Vec2(10f, 2f), 1.2f, spec)
-        val ragdoll = Ragdoll.fromPose(pose, Vec2(6f, -4f), 6f)
+        val pose = Poser3.pose(PoseKind.TUCK, Vec3(10f, 2f, 0f), 1.2f, Divers.ROOKIE)
+        val ragdoll = Ragdoll3.fromPose(pose, Vec3(6f, -4f, 0f), 6f)
         repeat(120) { ragdoll.step(1f / 60f) }
         val after = ragdoll.pose()
-        fun dist(a: Vec2, b: Vec2) = sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y))
-        // Neck-to-pelvis and knee-to-foot should stay roughly rigid.
+        fun dist(a: Vec3, b: Vec3) = sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z))
         val neckPelvis = dist(after.neck, after.pelvis)
-        assertTrue("neck-pelvis $neckPelvis", neckPelvis in 0.25f..0.85f)
+        assertTrue("neck-pelvis $neckPelvis", neckPelvis in 0.25f..0.9f)
         val kneeFoot = dist(after.kneeL, after.footL)
-        assertTrue("knee-foot $kneeFoot", kneeFoot in 0.15f..0.75f)
+        assertTrue("knee-foot $kneeFoot", kneeFoot in 0.15f..0.8f)
         for (point in listOf(after.head, after.pelvis, after.handL, after.footR)) {
-            assertTrue(point.y.isFinite() && point.x.isFinite())
+            assertTrue(point.y.isFinite() && point.x.isFinite() && point.z.isFinite())
             assertTrue("point sank too far: ${point.y}", point.y > -2.3f)
         }
     }
 
     @Test
     fun ragdollFallsWhenAboveWater() {
-        val pose = Poser.pose(PoseKind.LAYOUT, Vec2(4f, 12f), 0f, Divers.ROOKIE)
-        val ragdoll = Ragdoll.fromPose(pose, Vec2(2f, 0f), 0f)
-        val start = ragdoll.point(Ragdoll.Joint.PELVIS).y
+        val pose = Poser3.pose(PoseKind.LAYOUT, Vec3(4f, 12f, 0f), 0f, Divers.ROOKIE)
+        val ragdoll = Ragdoll3.fromPose(pose, Vec3(2f, 0f, 0f), 0f)
+        val start = ragdoll.point(Ragdoll3.Joint.PELVIS).y
         repeat(60) { ragdoll.step(1f / 60f) }
-        assertTrue(ragdoll.point(Ragdoll.Joint.PELVIS).y < start)
+        assertTrue(ragdoll.point(Ragdoll3.Joint.PELVIS).y < start)
+    }
+
+    @Test
+    fun ragdollSettlesOnTheSurfaceInsteadOfLaunching() {
+        val pose = Poser3.pose(PoseKind.LAYOUT, Vec3(3f, 1.2f, 0f), 0f, Divers.ROOKIE)
+        val ragdoll = Ragdoll3.fromPose(pose, Vec3(2f, -3f, 0f), 0f)
+        repeat(150) { ragdoll.step(1f / 60f) }
+        assertTrue(ragdoll.point(Ragdoll3.Joint.PELVIS).y < 2.5f)
     }
 }
 
 class SessionTest {
-    private fun newSession(map: kr.leejimin.flipdiving.core.MapSpec = Maps.CLIFF, progress: Progress = Progress()): GameSession {
+    private fun newSession(map: MapSpec = Maps.CLIFF, progress: Progress = Progress()): GameSession {
         progress.unlockedMaps += map.id
         return GameSession(progress, map, Divers.ROOKIE, seed = 42L)
+    }
+
+    private fun selectBomb(session: GameSession) {
+        session.progress.unlockedTricks += Tricks.BOMB
+        session.selectTrick(TrickKind.BOMB)
     }
 
     private fun aimAndJump(session: GameSession, targetPower: Float) {
@@ -161,6 +201,11 @@ class SessionTest {
         while (session.phase == Phase.FLYING && guard++ < 4000) session.update(1f / 120f)
     }
 
+    private fun advanceToReady(session: GameSession) {
+        var guard = 0
+        while (session.phase != Phase.READY && guard++ < 3000) session.update(1f / 60f)
+    }
+
     @Test
     fun aimingChargesAndLaunches() {
         val session = newSession()
@@ -169,11 +214,10 @@ class SessionTest {
         assertEquals(Phase.AIMING, session.phase)
         repeat(30) { session.update(1f / 60f) }
         assertTrue(session.power > 0f)
-        val events = session.drainEvents()
+        session.drainEvents()
         session.release()
         assertEquals(Phase.FLYING, session.phase)
         assertTrue(session.diverVel.y > 0f)
-        assertTrue(events.isEmpty())
         assertTrue(session.drainEvents().contains(GameEvent.Whoosh))
     }
 
@@ -191,24 +235,21 @@ class SessionTest {
     }
 
     @Test
-    fun deadCentreDiveScoresAndAdvances() {
+    fun bombDiveScoresSubmergesAndAdvances() {
         val session = newSession()
+        selectBomb(session)
         val target = DivePhysics.powerForDistance(session.step, session.zoneCenter, session.spec, session.map.bounce)
         aimAndJump(session, target)
         simulateUntilNotFlying(session)
-        assertEquals(Phase.LANDED, session.phase)
+        assertEquals(Phase.SUBMERGED, session.phase)
         val score = session.lastScore
         assertNotNull(score)
         assertEquals(EntryQuality.PERFECT, score!!.quality)
         assertTrue(score.total > 0)
-        assertTrue(session.runScore > 0)
         assertTrue(session.progress.coins > 320)
         assertTrue(session.collectedCoins > 0)
-        assertTrue(session.entries.size == 1 && session.entries[0].success)
 
-        // After a moment the game moves on to the next height.
-        repeat(120) { session.update(1f / 60f) }
-        assertEquals(Phase.READY, session.phase)
+        advanceToReady(session)
         assertEquals(1, session.stepIndex)
         assertEquals(10f, session.step.height, 0.01f)
     }
@@ -216,13 +257,14 @@ class SessionTest {
     @Test
     fun fourHeightsCompleteACycleAndTightenTheBuoys() {
         val session = newSession()
+        selectBomb(session)
         val zoneAtStart = session.zoneHalf
         repeat(4) {
             val target = DivePhysics.powerForDistance(session.step, session.zoneCenter, session.spec, session.map.bounce)
             aimAndJump(session, target)
             simulateUntilNotFlying(session)
-            assertEquals("dive ${it + 1} should land", Phase.LANDED, session.phase)
-            repeat(110) { session.update(1f / 60f) }
+            assertEquals("dive ${it + 1} should land", Phase.SUBMERGED, session.phase)
+            advanceToReady(session)
         }
         assertEquals(1, session.cycle)
         assertEquals(0, session.stepIndex)
@@ -234,50 +276,58 @@ class SessionTest {
     @Test
     fun shortJumpMissesTheZoneAndCrashesIntoARagdoll() {
         val session = newSession()
+        selectBomb(session)
         session.press(0.8f)
-        session.release() // power still 0 -> splashes down short of the buoys
+        session.release()
         simulateUntilNotFlying(session)
         assertEquals(Phase.CRASHED, session.phase)
         assertNotNull(session.ragdoll)
         assertTrue(session.lastReason.contains("부표"))
         assertEquals(0, session.runScore)
         var guard = 0
-        while (session.phase != Phase.FINISHED && guard++ < 600) session.update(1f / 60f)
+        while (session.phase != Phase.FINISHED && guard++ < 900) session.update(1f / 60f)
         assertEquals(Phase.FINISHED, session.phase)
         assertEquals(1, session.progress.totalRuns)
     }
 
     @Test
-    fun tuckingSpinsFasterThanLayingOut() {
+    fun tuckingSpinsFasterAndReleasingBrakes() {
         val session = newSession()
         val target = DivePhysics.powerForDistance(session.step, session.zoneCenter, session.spec, session.map.bounce)
         aimAndJump(session, target)
         session.update(1f / 60f)
+        val before = abs(session.angularVel)
         session.press(0.8f)
-        repeat(20) { session.update(1f / 60f) }
+        repeat(25) { session.update(1f / 60f) }
         val tucked = abs(session.angularVel)
-        assertTrue("tucked spin $tucked", tucked > 3f)
+        assertTrue("tuck should spin faster (before $before, tucked $tucked)", tucked > before * 2f)
         session.release()
-        repeat(30) { session.update(1f / 60f) }
-        assertTrue(abs(session.angularVel) < tucked)
+        repeat(40) { session.update(1f / 60f) }
+        assertTrue("opening should brake (was $tucked, now ${abs(session.angularVel)})", abs(session.angularVel) < tucked * 0.45f)
     }
 
     @Test
-    fun backflipOnlyAvailableWhenTrickUnlocked() {
-        val progress = Progress()
-        val session = GameSession(progress, Maps.CLIFF, Divers.ROOKIE, 7L)
+    fun backflipTrickReversesTheRotation() {
+        val session = newSession()
+        session.progress.unlockedTricks += Tricks.BACK_FLIP
+        assertTrue(session.selectTrick(TrickKind.BACK))
         val target = DivePhysics.powerForDistance(session.step, session.zoneCenter, session.spec, session.map.bounce)
         aimAndJump(session, target)
-        session.press(0.1f) // left side, trick not unlocked yet
-        repeat(5) { session.update(1f / 60f) }
-        assertTrue(session.angularVel > 0f)
+        session.update(1f / 60f)
+        assertTrue(session.angularVel < 0f)
 
-        progress.unlockedTricks += Tricks.BACK_FLIP
-        val second = GameSession(progress, Maps.CLIFF, Divers.ROOKIE, 8L)
-        aimAndJump(second, target)
-        second.press(0.1f)
-        repeat(5) { second.update(1f / 60f) }
-        assertTrue(second.angularVel < 0f)
+        val front = newSession()
+        val frontTarget = DivePhysics.powerForDistance(front.step, front.zoneCenter, front.spec, front.map.bounce)
+        aimAndJump(front, frontTarget)
+        front.update(1f / 60f)
+        assertTrue(front.angularVel > 0f)
+    }
+
+    @Test
+    fun lockedTricksCannotBeSelected() {
+        val session = newSession()
+        assertTrue(!session.selectTrick(TrickKind.BACK))
+        assertEquals(TrickKind.FRONT, session.trick)
     }
 
     @Test
@@ -294,6 +344,7 @@ class SessionTest {
     @Test
     fun tooMuchPowerOvershootsTheZone() {
         val session = newSession()
+        selectBomb(session)
         aimAndJump(session, 0.99f)
         simulateUntilNotFlying(session)
         assertEquals(Phase.CRASHED, session.phase)

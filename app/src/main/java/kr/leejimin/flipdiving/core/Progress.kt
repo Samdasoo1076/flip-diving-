@@ -21,6 +21,7 @@ class Progress {
     var tutorialSeen: Boolean = false
     var selectedDiver: DiverId = DiverId.ROOKIE
     var selectedMap: MapId = MapId.CLIFF
+    var selectedTrick: String = kr.leejimin.flipdiving.core.TrickKind.FRONT.id
 
     val unlockedDivers: MutableSet<DiverId> = linkedSetOf(DiverId.ROOKIE)
     val unlockedMaps: MutableSet<MapId> = linkedSetOf(MapId.CLIFF)
@@ -90,6 +91,7 @@ class Progress {
         tutorialSeen = false
         selectedDiver = DiverId.ROOKIE
         selectedMap = MapId.CLIFF
+        selectedTrick = TrickKind.FRONT.id
         unlockedDivers.clear(); unlockedDivers += DiverId.ROOKIE
         unlockedMaps.clear(); unlockedMaps += MapId.CLIFF
         unlockedTricks.clear(); unlockedTricks += Tricks.FRONT_FLIP
@@ -110,6 +112,7 @@ object ProgressCodec {
         "tutorial" to if (p.tutorialSeen) "1" else "0",
         "diver" to p.selectedDiver.key,
         "map" to p.selectedMap.key,
+        "trick" to p.selectedTrick,
         "unlockedDivers" to p.unlockedDivers.joinToString(",") { it.key },
         "unlockedMaps" to p.unlockedMaps.joinToString(",") { it.key },
         "unlockedTricks" to p.unlockedTricks.joinToString(","),
@@ -159,6 +162,7 @@ object ProgressCodec {
 
         values["diver"]?.let { key -> Divers.all.firstOrNull { it.id.key == key }?.let { p.selectedDiver = it.id } }
         values["map"]?.let { key -> Maps.all.firstOrNull { it.id.key == key }?.let { p.selectedMap = it.id } }
+        values["trick"]?.let { key -> p.selectedTrick = key }
         if (p.selectedDiver !in p.unlockedDivers) p.selectedDiver = DiverId.ROOKIE
         if (p.selectedMap !in p.unlockedMaps) p.selectedMap = MapId.CLIFF
         p.coins = p.coins.coerceAtLeast(0)

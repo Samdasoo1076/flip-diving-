@@ -6,13 +6,14 @@ plugins {
 android {
     namespace = "kr.leejimin.flipdiving"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "kr.leejimin.flipdiving"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "2.0.0"
     }
 
     buildTypes {
@@ -22,6 +23,17 @@ android {
         release {
             isMinifyEnabled = false
             // Signed with the debug key in CI so the APK can be installed straight from the release page.
+        }
+    }
+
+    signingConfigs {
+        // Public debug key committed so Gradle/CI builds share one stable signature
+        // (installs and updates line up with the locally built APK).
+        getByName("debug") {
+            storeFile = rootProject.file("keystore/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
 
@@ -36,6 +48,7 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
     }
 }
 

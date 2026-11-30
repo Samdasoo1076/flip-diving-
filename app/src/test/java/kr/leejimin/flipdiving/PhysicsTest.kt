@@ -8,6 +8,8 @@ import kr.leejimin.flipdiving.core.MapId
 import kr.leejimin.flipdiving.core.Maps
 import kr.leejimin.flipdiving.core.Mathx
 import kr.leejimin.flipdiving.core.StageRules
+import kr.leejimin.flipdiving.core.TrickKind
+import kr.leejimin.flipdiving.core.Tricks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,6 +56,7 @@ class PhysicsTest {
         val time = DivePhysics.flightTime(step, launch)
         val end = DivePhysics.positionAt(step, launch, time)
         assertEquals(0f, end.y, 0.02f)
+        assertEquals(0f, end.z, 1e-5f)
         val start = DivePhysics.positionAt(step, launch, 0f)
         assertEquals(DivePhysics.STAND_X, start.x, 1e-4f)
         assertEquals(step.height + DivePhysics.BODY_RISE, start.y, 1e-3f)
@@ -74,14 +77,8 @@ class PhysicsTest {
                     val near = DivePhysics.landingDistance(step, 0f, spec, map.bounce)
                     val far = DivePhysics.landingDistance(step, 1f, spec, map.bounce)
                     val zone = step.zoneDistance
-                    assertTrue(
-                        "${map.id} ${step.height}m ${spec.id} cannot stay short of zone",
-                        near < zone - 0.5f,
-                    )
-                    assertTrue(
-                        "${map.id} ${step.height}m ${spec.id} cannot reach zone",
-                        far > zone + 0.5f,
-                    )
+                    assertTrue("${map.id} ${step.height}m ${spec.id} cannot stay short of zone", near < zone - 0.5f)
+                    assertTrue("${map.id} ${step.height}m ${spec.id} cannot reach zone", far > zone + 0.5f)
                 }
             }
         }
@@ -110,6 +107,67 @@ class PhysicsTest {
     }
 }
 
+class SpinModelTest {
+    @Test
+    fun tuckingMultipliesSpinFromTheSameMomentum() {
+        val momentum = 20f
+        val layout = DivePhysics.angularVelocity(momentum, 0f)
+        val tuck = DivePhysics.angularVelocity(momentum, 1f)
+        assertEquals(DivePhysics.INERTIA_LAYOUT / DivePhysics.INERTIA_TUCK, tuck / layout, 0.01f)
+        assertTrue("tucked spin should be much faster", tuck > layout * 3f)
+    }
+
+    @Test
+    fun inertiaBlendsBetweenPoses() {
+        assertEquals(DivePhysics.INERTIA_LAYOUT, DivePhysics.inertia(0f), 1e-4f)
+        assertEquals(DivePhysics.INERTIA_TUCK, DivePhysics.inertia(1f), 1e-4f)
+        val mid = DivePhysics.inertia(0.5f)
+        assertTrue(mid < DivePhysics.INERTIA_LAYOUT && mid > DivePhysics.INERTIA_TUCK)
+    }
+
+    @Test
+    fun openingUpBrakesHard() {
+        var momentum = 34f
+        repeat(40) { momentum = DivePhysics.stepMomentum(momentum, 0f, 1, 1f / 60f) }
+        assertTrue("layout should brake towards zero, was $momentum", abs(momentum) < 8f)
+    }
+
+    @Test
+    fun stayingTuckedKeepsAndBuildsSpin() {
+        var momentum = 20f
+        repeat(30) { momentum = DivePhysics.stepMomentum(momentum, 1f, 1, 1f / 60f) }
+        assertTrue("tuck should not lose spin, was $momentum", momentum > 20f)
+    }
+
+    @Test
+    fun spinDirectionFollowsTheTrick() {
+        val front = DivePhysics.initialMomentum(Divers.ROOKIE, TrickKind.FRONT)
+        val back = DivePhysics.initialMomentum(Divers.ROOKIE, TrickKind.BACK)
+        val gainer = DivePhysics.initialMomentum(Divers.ROOKIE, TrickKind.GAINER)
+        val bomb = DivePhysics.initialMomentum(Divers.ROOKIE, TrickKind.BOMB)
+        assertTrue(front > 0f)
+        assertTrue(back < 0f)
+        assertTrue(gainer < 0f)
+        assertEquals(0f, bomb, 1e-5f)
+        assertTrue(abs(gainer) < abs(front))
+    }
+
+    @Test
+    fun fasterCharactersStartWithMoreMomentum() {
+        assertTrue(
+            abs(DivePhysics.initialMomentum(Divers.NINJA, TrickKind.FRONT)) >
+                abs(DivePhysics.initialMomentum(Divers.BODYBUILDER, TrickKind.FRONT))
+        )
+    }
+
+    @Test
+    fun tricksAreGatedByUnlocks() {
+        assertTrue(TrickKind.FRONT.unlockTrick in setOf(Tricks.FRONT_FLIP))
+        assertEquals(1, TrickKind.unlockedIn(setOf(Tricks.FRONT_FLIP)).size)
+        assertEquals(4, TrickKind.unlockedIn(Tricks.all.map { it.id }.toSet()).size)
+    }
+}
+
 class EntryJudgeTest {
     @Test
     fun uprightErrorIsZeroAtBothVerticals() {
@@ -132,7 +190,6 @@ class EntryJudgeTest {
         assertEquals(EntryQuality.GOOD, EntryJudge.quality(12f, 1f))
         assertEquals(EntryQuality.OK, EntryJudge.quality(25f, 1f))
         assertEquals(EntryQuality.FAIL, EntryJudge.quality(45f, 1f))
-        // The ninja is twitchy, the penguin suit forgiving.
         assertEquals(EntryQuality.GOOD, EntryJudge.quality(8.5f, Divers.NINJA.stability))
         assertEquals(EntryQuality.PERFECT, EntryJudge.quality(8.5f, Divers.PENGUIN.stability))
     }

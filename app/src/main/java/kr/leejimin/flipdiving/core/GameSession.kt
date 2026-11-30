@@ -2,13 +2,11 @@ package kr.leejimin.flipdiving.core
 
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.sqrt
+import kotlin.math.exp
 
-data class Coin(val pos: Vec2, var taken: Boolean = false)
+data class Coin(val pos: Vec3, var taken: Boolean = false)
 
-enum class Phase { READY, AIMING, FLYING, LANDED, CRASHED, FINISHED }
+enum class Phase { READY, AIMING, FLYING, SUBMERGED, LANDED, CRASHED, FINISHED }
 
 sealed class GameEvent {
     object Whoosh : GameEvent()
@@ -18,6 +16,8 @@ sealed class GameEvent {
     object CoinPickup : GameEvent()
     object Cheer : GameEvent()
     object Bounce : GameEvent()
+    object Underwater : GameEvent()
+    object Surface : GameEvent()
     object Land : GameEvent()
 }
 
@@ -29,8 +29,8 @@ data class DiveEntry(
 )
 
 /**
- * One continuous run: four heights per cycle, the buoys tightening each cycle. The class holds
- * the entire dive state machine so the view only has to read it and draw it.
+ * One continuous run in 3D: four heights per cycle, buoys tightening each cycle. Holds the whole
+ * one-touch dive state machine, scoring and the underwater dive-out.
  */
 class GameSession(
     val progress: Progress,
@@ -55,17 +55,19 @@ class GameSession(
     var zoneHalf: Float = StageRules.zoneHalfWidth(0)
         private set
 
-    var diverPos: Vec2 = Vec2(DivePhysics.STAND_X, map.steps[0].height + DivePhysics.BODY_RISE)
+    var diverPos: Vec3 = Vec3(DivePhysics.STAND_X, map.steps[0].height + DivePhysics.BODY_RISE, 0f)
         private set
-    var diverVel: Vec2 = Vec2.ZERO
+    var diverVel: Vec3 = Vec3.ZERO
         private set
     var bodyAngle: Float = 0f
         private set
     var angularVel: Float = 0f
         private set
+    private var angularMomentum: Float = 0f
     var tuck: Boolean = false
         private set
     var tuckAmount: Float = 0f
+        private set
 
     var power: Float = 0f
         private set
@@ -75,8 +77,9 @@ class GameSession(
     var flips: Int = 0
         private set
     private var rotation: Float = 0f
-    private var spinDirection: Int = 1
-    private var backflip: Boolean = false
+
+    var trick: TrickKind = TrickKind.FRONT
+        private set
 
     var collectedCoins: Int = 0
         private set
@@ -98,7 +101,7 @@ class GameSession(
         private set
     val entries: MutableList<DiveEntry> = mutableListOf()
 
-    var ragdoll: Ragdoll? = null
+    var ragdoll: Ragdoll3? = null
         private set
 
     var phaseTimer: Float = 0f
@@ -111,11 +114,31 @@ class GameSession(
         private set
     var splashAge: Float = 99f
         private set
+    var submergedDepth: Float = 0f
+        private set
 
     private val events = mutableListOf<GameEvent>()
 
     init {
+        trick = selectableTrick()
         prepareStep()
+    }
+
+    private fun selectableTrick(): TrickKind {
+        val chosen = TrickKind.of(progress.selectedTrick)
+        return if (chosen.unlockTrick in progress.unlockedTricks) chosen else TrickKind.FRONT
+    }
+
+    fun selectTrick(kind: TrickKind): Boolean {
+        if (kind.unlockTrick !in progress.unlockedTricks) return false
+        trick = kind
+        progress.selectedTrick = kind.id
+        if (phase == Phase.READY) {
+            angularMomentum = 0f
+            angularVel = 0f
+            bodyAngle = 0f
+        }
+        return true
     }
 
     fun drainEvents(): List<GameEvent> {
@@ -138,16 +161,16 @@ class GameSession(
         tuck = false
         tuckAmount = 0f
         angularVel = 0f
+        angularMomentum = 0f
         bodyAngle = 0f
         rotation = 0f
         flips = 0
         collectedCoins = 0
-        spinDirection = 1
-        backflip = false
+        submergedDepth = 0f
         ragdoll = null
         splashAge = 99f
-        diverPos = Vec2(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE)
-        diverVel = Vec2.ZERO
+        diverPos = Vec3(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE, 0f)
+        diverVel = Vec3.ZERO
         zoneCenter = step.zoneDistance
         zoneHalf = StageRules.zoneHalfWidth(cycle)
         coinValue = Math.max(5, Math.round(10f * StageRules.coinMultiplier(cycle)))
@@ -162,16 +185,14 @@ class GameSession(
         for (i in 0 until 7) {
             val fraction = 0.2f + 0.1f * i
             val p = DivePhysics.positionAt(step, launch, total * fraction)
-            coins += Coin(Vec2(p.x, p.y + 0.55f))
+            coins += Coin(Vec3(p.x, p.y + 0.55f, 0f))
         }
-        // Two bonus coins hanging just above the apex of the reference arc.
         val apexTime = launch.vy / DivePhysics.GRAVITY
         val apex = DivePhysics.positionAt(step, launch, apexTime)
-        coins += Coin(Vec2(apex.x - 0.9f, apex.y + 0.5f))
-        coins += Coin(Vec2(apex.x + 0.9f, apex.y + 0.5f))
+        coins += Coin(Vec3(apex.x - 0.9f, apex.y + 0.5f, 0f))
+        coins += Coin(Vec3(apex.x + 0.9f, apex.y + 0.5f, 0f))
     }
 
-    /** Screen x is a 0..1 fraction, used to choose a backflip on the left side of the screen. */
     fun press(screenFraction: Float) {
         when (phase) {
             Phase.READY -> {
@@ -181,16 +202,7 @@ class GameSession(
                 powerDir = 1f
                 phaseTimer = 0f
             }
-            Phase.FLYING -> if (!tuck) {
-                tuck = true
-                if (screenFraction < 0.42f && Tricks.BACK_FLIP in progress.unlockedTricks) {
-                    spinDirection = -1
-                    backflip = true
-                } else {
-                    spinDirection = 1
-                    backflip = false
-                }
-            }
+            Phase.FLYING -> if (!tuck) tuck = true
             Phase.LANDED -> if (phaseTimer > 0.45f) advanceStep()
             else -> Unit
         }
@@ -207,14 +219,15 @@ class GameSession(
     private fun launch() {
         if (phase != Phase.AIMING) return
         val launch = DivePhysics.launchFromPlatform(power, step, spec, map.bounce)
-        diverVel = Vec2(launch.vx, launch.vy)
-        diverPos = Vec2(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE)
+        diverVel = Vec3(launch.vx, launch.vy, 0f)
+        diverPos = Vec3(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE, 0f)
         bodyAngle = 0f
-        angularVel = 0f
         rotation = 0f
         flips = 0
         tuck = false
         tuckAmount = 0f
+        angularMomentum = DivePhysics.initialMomentum(spec, trick)
+        angularVel = DivePhysics.angularVelocity(angularMomentum, 0f)
         phase = Phase.FLYING
         phaseTimer = 0f
         aiming = false
@@ -230,19 +243,20 @@ class GameSession(
         splashAge += delta
         when (phase) {
             Phase.READY -> {
-                bodyAngle = sin(idleTime * 2.0f) * 0.035f
-                diverPos = Vec2(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE + sin(idleTime * 3.1f) * 0.015f)
+                bodyAngle = 0f
+                diverPos = Vec3(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE + kotlin.math.sin(idleTime * 3.1f) * 0.012f, 0f)
             }
             Phase.AIMING -> {
                 power += powerDir * delta / 1.35f
                 if (power >= 1f) { power = 1f; powerDir = -1f }
                 if (power <= 0f) { power = 0f; powerDir = 1f }
-                bodyAngle = -0.16f * power
+                tuckAmount = Mathx.approach(tuckAmount, -1f, delta * 4f)
             }
             Phase.FLYING -> updateFlight(delta)
+            Phase.SUBMERGED -> updateSubmerged(delta)
             Phase.LANDED -> {
                 tuckAmount = Mathx.approach(tuckAmount, 0f, delta * 5f)
-                if (phaseTimer > 1.6f) advanceStep()
+                if (phaseTimer > 1.5f) advanceStep()
             }
             Phase.CRASHED -> {
                 ragdoll?.step(delta)
@@ -253,22 +267,17 @@ class GameSession(
     }
 
     private fun updateFlight(dt: Float) {
-        // More drag while curled up, so a tuck falls a little slower.
-        val gravityScale = if (tuck) 0.9f else 1f
-        val drag = kotlin.math.exp(-DivePhysics.AIR_DRAG * dt)
-        diverVel = Vec2(diverVel.x * drag, diverVel.y - DivePhysics.GRAVITY * gravityScale * dt)
+        val gravityScale = if (tuckAmount > 0.5f) 0.92f else 1f
+        val drag = exp(-DivePhysics.AIR_DRAG * dt)
+        diverVel = Vec3(diverVel.x * drag, diverVel.y - DivePhysics.GRAVITY * gravityScale * dt, 0f)
         diverPos = diverPos + diverVel * dt
 
-        if (tuck) {
-            angularVel += spec.spinAccel * spinDirection * dt
-            if (abs(angularVel) > spec.maxSpin) angularVel = spec.maxSpin * spinDirection
-        } else {
-            angularVel = Mathx.approach(angularVel, 0f, spec.layoutDrag * dt)
-        }
+        tuckAmount = Mathx.approach(tuckAmount, if (tuck) 1f else 0f, dt * 7f)
+        angularMomentum = DivePhysics.stepMomentum(angularMomentum, tuckAmount, spinDirection(), dt)
+        angularVel = DivePhysics.angularVelocity(angularMomentum, tuckAmount)
         bodyAngle += angularVel * dt
         rotation += angularVel * dt
         flips = (abs(rotation) / (2f * PI.toFloat())).toInt()
-        tuckAmount = Mathx.approach(tuckAmount, if (tuck) 1f else 0f, dt * 8f)
 
         for (coin in coins) {
             if (!coin.taken && (coin.pos - diverPos).length < 1.15f) {
@@ -278,16 +287,16 @@ class GameSession(
             }
         }
 
-        // A dive that never leaves the rock hits it.
         if (diverPos.x < -0.25f && diverPos.y < step.height + 0.3f) {
             crash("절벽 충돌!")
             return
         }
-
         if (diverPos.y <= 0f) {
             judgeEntry()
         }
     }
+
+    private fun spinDirection(): Int = if (angularMomentum < 0f) -1 else 1
 
     private fun judgeEntry() {
         val errorDeg = Mathx.uprightErrorDegrees(bodyAngle)
@@ -319,7 +328,7 @@ class GameSession(
             spec = spec,
             unlockedTricks = progress.unlockedTricks,
             collectedCoins = collectedCoins * coinValue,
-            backflip = backflip,
+            backflip = trick == TrickKind.BACK || trick == TrickKind.GAINER,
         )
         lastScore = score
         lastReason = quality.label
@@ -329,24 +338,43 @@ class GameSession(
         progress.totalCoinsEarned += score.coins
         maxFlips = Math.max(maxFlips, flips)
         entries += DiveEntry(step.height, score, true, quality.label)
-        phase = Phase.LANDED
+        phase = Phase.SUBMERGED
         phaseTimer = 0f
+        tuck = false
+        angularMomentum *= 0.45f
         emit(GameEvent.Splash)
-        emit(GameEvent.Cheer)
+        emit(GameEvent.Underwater)
         if (quality == EntryQuality.PERFECT) emit(GameEvent.Perfect)
+    }
+
+    /** The diver ploughs under the surface, slows down and floats back up. */
+    private fun updateSubmerged(dt: Float) {
+        val drag = exp(-2.8f * dt)
+        diverVel = Vec3(diverVel.x * drag, diverVel.y * drag + 5.5f * dt, 0f)
+        diverPos = diverPos + diverVel * dt
+        submergedDepth = Math.min(submergedDepth, diverPos.y)
+        bodyAngle += angularVel * dt * 0.25f
+        angularVel *= exp(-3f * dt)
+        tuckAmount = Mathx.approach(tuckAmount, 0f, dt * 4f)
+        if (phaseTimer > 1.35f) {
+            phase = Phase.LANDED
+            phaseTimer = 0f
+            diverPos = Vec3(diverPos.x, 0.75f, 0f)
+            emit(GameEvent.Surface)
+            emit(GameEvent.Cheer)
+        }
     }
 
     private fun crash(reason: String) {
         lastReason = reason
         lastScore = null
-        val pose = Poser.pose(
+        val pose = Poser3.pose(
             if (tuckAmount > 0.5f) PoseKind.TUCK else PoseKind.LAYOUT,
-            // Spawn just above the splash so the body falls in instead of being pushed out of the water.
-            Vec2(diverPos.x, 1.15f),
+            Vec3(diverPos.x, 1.2f, 0f),
             bodyAngle,
             spec,
         )
-        ragdoll = Ragdoll.fromPose(pose, Vec2(diverVel.x * 0.55f, diverVel.y * 0.25f), angularVel * 0.75f, 0.5f)
+        ragdoll = Ragdoll3.fromPose(pose, Vec3(diverVel.x * 0.55f, diverVel.y * 0.25f, 0f), angularVel * 0.7f, 0.5f)
         phase = Phase.CRASHED
         phaseTimer = 0f
         splashX = diverPos.x
@@ -357,7 +385,6 @@ class GameSession(
             quality = EntryQuality.FAIL, headFirst = false, flips = flips, height = step.height,
             total = 0, coins = collectedCoins * coinValue, bomb = false, collectedCoins = collectedCoins * coinValue,
         ), false, reason)
-        // Coins picked up before the crash still count.
         progress.coins += collectedCoins * coinValue
         progress.totalCoinsEarned += collectedCoins * coinValue
         runCoins += collectedCoins * coinValue
@@ -384,68 +411,59 @@ class GameSession(
         phaseTimer = 0f
     }
 
-    /** Ends the run immediately (player chose 그만하기): banked dives still count. */
     fun abandonRun() {
         finishRun()
     }
 
-    /** Used by the result screen when the player taps "다시 하기". */
     fun restart(): GameSession = GameSession(progress, map, spec, rng.nextLong())
 
-    fun currentPose(): Pose {
-        val base = when (phase) {
-            Phase.READY, Phase.AIMING -> {
-                val stand = Poser.pose(PoseKind.STAND, Vec2(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE), bodyAngle, spec)
-                if (power <= 0.01f) stand
-                else stand.lerp(
-                    Poser.pose(PoseKind.CROUCH, Vec2(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE), bodyAngle, spec),
-                    0.25f + 0.6f * power,
-                )
+    // ---- poses -------------------------------------------------------------------------
+
+    fun currentPose(): Pose3 {
+        return when (phase) {
+            Phase.READY -> Poser3.pose(PoseKind.STAND, diverPos, 0f, spec)
+            Phase.AIMING -> {
+                val stand = Poser3.pose(PoseKind.STAND, diverPos, -0.10f * power, spec)
+                val crouch = Poser3.pose(PoseKind.CROUCH, diverPos, -0.16f * power, spec)
+                stand.lerp(crouch, (0.18f + 0.72f * power).coerceIn(0f, 1f))
             }
-            Phase.FLYING -> Poser.pose(PoseKind.LAYOUT, diverPos, bodyAngle, spec)
-                .lerp(Poser.pose(PoseKind.TUCK, diverPos, bodyAngle, spec), tuckAmount)
-            Phase.LANDED -> Poser.pose(PoseKind.CHEER, Vec2(diverPos.x, 0.85f), 0f, spec)
+            Phase.FLYING, Phase.SUBMERGED -> {
+                val layout = Poser3.pose(PoseKind.LAYOUT, diverPos, bodyAngle, spec)
+                val tuckPose = Poser3.pose(
+                    if (trick == TrickKind.BOMB && tuck) PoseKind.BOMB else PoseKind.TUCK,
+                    diverPos, bodyAngle, spec,
+                )
+                layout.lerp(tuckPose, Mathx.clamp(tuckAmount, 0f, 1f))
+            }
+            Phase.LANDED -> Poser3.pose(PoseKind.CHEER, Vec3(diverPos.x, 0.55f, 0f), 0f, spec)
             Phase.CRASHED, Phase.FINISHED -> ragdoll?.pose()
-                ?: Poser.pose(PoseKind.LAYOUT, Vec2(diverPos.x, 0.8f), bodyAngle, spec)
+                ?: Poser3.pose(PoseKind.LAYOUT, Vec3(diverPos.x, 0.9f, 0f), bodyAngle, spec)
         }
-        return base
     }
 
-    /** Height of the diver above the water, for the HUD. */
     val heightAboveWater: Float get() = Math.max(0f, diverPos.y)
 
     val isAirborne: Boolean get() = phase == Phase.FLYING
 
-    /** Best simulated apex, shown in the aiming preview. */
     fun previewApex(): Float {
         val launch = DivePhysics.launchFromPlatform(power, step, spec, map.bounce)
         return DivePhysics.apexHeight(step, launch)
     }
 
-    fun previewDistance(): Float {
-        val launch = DivePhysics.launchFromPlatform(power, step, spec, map.bounce)
-        return DivePhysics.landingDistance(step, power, spec, map.bounce)
-    }
+    fun previewDistance(): Float = DivePhysics.landingDistance(step, power, spec, map.bounce)
 
-    fun previewArc(samples: Int = 30): List<Vec2> {
+    fun previewArc(samples: Int = 30): List<Vec3> {
         val launch = DivePhysics.launchFromPlatform(power, step, spec, map.bounce)
         return DivePhysics.arc(step, launch, samples)
     }
 
-    fun skip(): Boolean {
-        return when (phase) {
-            Phase.LANDED -> { advanceStep(); true }
-            Phase.CRASHED -> { finishRun(); true }
-            else -> false
-        }
+    fun skip(): Boolean = when (phase) {
+        Phase.LANDED -> { advanceStep(); true }
+        Phase.CRASHED -> { finishRun(); true }
+        else -> false
     }
 
-    /** Length of the currently unlocked trick list, for the HUD badge. */
     fun trickBadges(): List<String> = progress.unlockedTricks
         .filter { it != Tricks.FRONT_FLIP }
         .mapNotNull { id -> Tricks.all.firstOrNull { it.id == id }?.name }
-
-    companion object {
-        fun sqrt0(value: Float): Float = sqrt(value)
-    }
 }
