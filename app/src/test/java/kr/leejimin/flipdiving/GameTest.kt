@@ -24,6 +24,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -143,20 +144,21 @@ class PoseTest {
 }
 
 class RagdollTest {
+    private fun dist(a: Vec3, b: Vec3) = sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z))
+
     @Test
     fun limbsKeepTheirLengthAndStayAfloat() {
         val pose = Poser3.pose(PoseKind.TUCK, Vec3(10f, 2f, 0f), 1.2f, Divers.ROOKIE)
         val ragdoll = Ragdoll3.fromPose(pose, Vec3(6f, -4f, 0f), 6f)
         repeat(120) { ragdoll.step(1f / 60f) }
         val after = ragdoll.pose()
-        fun dist(a: Vec3, b: Vec3) = sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z))
         val neckPelvis = dist(after.neck, after.pelvis)
         assertTrue("neck-pelvis $neckPelvis", neckPelvis in 0.25f..0.9f)
         val kneeFoot = dist(after.kneeL, after.footL)
         assertTrue("knee-foot $kneeFoot", kneeFoot in 0.15f..0.8f)
         for (point in listOf(after.head, after.pelvis, after.handL, after.footR)) {
             assertTrue(point.y.isFinite() && point.x.isFinite() && point.z.isFinite())
-            assertTrue("point sank too far: ${point.y}", point.y > -2.3f)
+            assertTrue("point sank too far: ${point.y}", point.y > Ragdoll3.SEABED_Y)
         }
     }
 
@@ -175,6 +177,27 @@ class RagdollTest {
         val ragdoll = Ragdoll3.fromPose(pose, Vec3(2f, -3f, 0f), 0f)
         repeat(150) { ragdoll.step(1f / 60f) }
         assertTrue(ragdoll.point(Ragdoll3.Joint.PELVIS).y < 2.5f)
+    }
+
+    @Test
+    fun bellyFlopActuallyPlungesUnderAndFloatsBackUp() {
+        // The old build pinned every joint onto y = 0.02, so the body never went under.
+        val pose = Poser3.pose(PoseKind.LAYOUT, Vec3(8f, 1.4f, 0f), 1.4f, Divers.ROOKIE)
+        val ragdoll = Ragdoll3.fromPose(pose, Vec3(9f, -9f, 0f), 4f)
+        var deepestMean = 0f
+        repeat(90) {
+            ragdoll.step(1f / 60f)
+            deepestMean = Math.max(deepestMean, ragdoll.centre.y)
+        }
+        // Deepest point of the body is at least half a metre under the surface...
+        assertTrue("body never went under (deepest ${ragdoll.deepest})", ragdoll.deepest > 0.5f)
+        // ...and by the end it is back at the surface, not stuck on the sea bed.
+        repeat(120) { ragdoll.step(1f / 60f) }
+        assertTrue("body stayed under (centre ${ragdoll.centre.y})", ragdoll.centre.y > -0.6f)
+        assertTrue("body flew out of the water (centre ${ragdoll.centre.y})", ragdoll.centre.y < 0.8f)
+        for (joint in Ragdoll3.Joint.entries) {
+            assertTrue("${joint} below the sea bed", ragdoll.point(joint).y >= Ragdoll3.SEABED_Y - 0.01f)
+        }
     }
 }
 
@@ -298,12 +321,71 @@ class SessionTest {
         session.update(1f / 60f)
         val before = abs(session.angularVel)
         session.press(0.8f)
-        repeat(25) { session.update(1f / 60f) }
-        val tucked = abs(session.angularVel)
-        assertTrue("tuck should spin faster (before $before, tucked $tucked)", tucked > before * 2f)
-        session.release()
         repeat(40) { session.update(1f / 60f) }
-        assertTrue("opening should brake (was $tucked, now ${abs(session.angularVel)})", abs(session.angularVel) < tucked * 0.45f)
+        val tucked = abs(session.angularVel)
+        assertTrue("tuck should spin faster (before $before, tucked $tucked)", tucked > before * 1.6f)
+        // Tucked spin stays in the readable window instead of the old 3.8 flips/sec blur.
+        val tuckedRevs = tucked / (2f * PI.toFloat())
+        assertTrue("tucked at $tuckedRevs rev/s", tuckedRevs in 1.3f..1.9f)
+        session.release()
+        repeat(60) { session.update(1f / 60f) }
+        val drift = abs(session.angularVel) / (2f * PI.toFloat())
+        assertTrue("opening should brake to a drift (was $tuckedRevs, now $drift rev/s)", drift < 0.6f)
+        assertTrue("opening should not stop dead ($drift rev/s)", drift > 0.15f)
+    }
+
+    @Test
+    fun entryIsJudgedAtTheWaterSurfaceNotAFathomUnder() {
+        val session = newSession()
+        selectBomb(session)
+        val target = DivePhysics.powerForDistance(session.step, session.zoneCenter, session.spec, session.map.bounce)
+        aimAndJump(session, target)
+        var lastY = Float.MAX_VALUE
+        var guard = 0
+        while (session.phase == Phase.FLYING && guard++ < 4000) {
+            lastY = session.diverPos.y
+            session.update(1f / 120f)
+        }
+        assertEquals(Phase.SUBMERGED, session.phase)
+        // The centre of mass was still at the surface plane when the entry was called, instead of
+        // a metre under the water as in v2.0.0.
+        assertTrue("judged at y=$lastY", lastY >= DivePhysics.ENTRY_Y - 0.01f)
+        assertTrue("judged at y=$lastY", lastY < DivePhysics.ENTRY_Y + 0.35f)
+        assertEquals(DivePhysics.ENTRY_Y, session.entryPoint.y, 0.02f)
+        assertEquals(session.splashX, session.entryPoint.x, 0.02f)
+    }
+
+    @Test
+    fun cleanEntryGlidesUnderAndSurfacesForTheCheer() {
+        val session = newSession()
+        selectBomb(session)
+        val target = DivePhysics.powerForDistance(session.step, session.zoneCenter, session.spec, session.map.bounce)
+        aimAndJump(session, target)
+        simulateUntilNotFlying(session)
+        assertEquals(Phase.SUBMERGED, session.phase)
+        var deepest = 0f
+        var guard = 0
+        while (session.phase == Phase.SUBMERGED && guard++ < 2000) {
+            session.update(1f / 120f)
+            deepest = Math.min(deepest, session.diverPos.y)
+        }
+        assertEquals(Phase.LANDED, session.phase)
+        assertTrue("the dive should go under the surface, deepest $deepest", deepest < -0.35f)
+        assertTrue("the dive should not sink to the sea bed, deepest $deepest", deepest > -3.5f)
+        assertEquals(0.75f, session.diverPos.y, 0.01f)
+    }
+
+    @Test
+    fun aimGaugeSweepsInAboutASecond() {
+        val session = newSession()
+        session.press(0.8f)
+        var elapsed = 0f
+        while (session.power < 0.999f && elapsed < 5f) {
+            session.update(1f / 120f)
+            elapsed += 1f / 120f
+        }
+        assertTrue("gauge took ${elapsed}s for a full sweep", elapsed in 0.9f..1.25f)
+        assertEquals(GameSession.POWER_CYCLE, elapsed, 0.05f)
     }
 
     @Test

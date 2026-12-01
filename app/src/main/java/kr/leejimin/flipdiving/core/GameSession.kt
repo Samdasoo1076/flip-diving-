@@ -116,6 +116,9 @@ class GameSession(
         private set
     var submergedDepth: Float = 0f
         private set
+    /** Where the diver met the water; the camera keeps framing it after the entry. */
+    var entryPoint: Vec3 = Vec3(0f, 0f, 0f)
+        private set
 
     private val events = mutableListOf<GameEvent>()
 
@@ -169,6 +172,7 @@ class GameSession(
         submergedDepth = 0f
         ragdoll = null
         splashAge = 99f
+        entryPoint = Vec3(step.zoneDistance, DivePhysics.ENTRY_Y, 0f)
         diverPos = Vec3(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE, 0f)
         diverVel = Vec3.ZERO
         zoneCenter = step.zoneDistance
@@ -247,7 +251,8 @@ class GameSession(
                 diverPos = Vec3(DivePhysics.STAND_X, step.height + DivePhysics.BODY_RISE + kotlin.math.sin(idleTime * 3.1f) * 0.012f, 0f)
             }
             Phase.AIMING -> {
-                power += powerDir * delta / 1.35f
+                // A full sweep in ~1.05s: quick enough to stay in rhythm, slow enough to stop on.
+                power += powerDir * delta / POWER_CYCLE
                 if (power >= 1f) { power = 1f; powerDir = -1f }
                 if (power <= 0f) { power = 0f; powerDir = 1f }
                 tuckAmount = Mathx.approach(tuckAmount, -1f, delta * 4f)
@@ -272,8 +277,11 @@ class GameSession(
         diverVel = Vec3(diverVel.x * drag, diverVel.y - DivePhysics.GRAVITY * gravityScale * dt, 0f)
         diverPos = diverPos + diverVel * dt
 
-        tuckAmount = Mathx.approach(tuckAmount, if (tuck) 1f else 0f, dt * 7f)
-        angularMomentum = DivePhysics.stepMomentum(angularMomentum, tuckAmount, spinDirection(), dt)
+        // Crisp but not instant: the body is fully tucked in ~0.13s, fully open in ~0.13s.
+        tuckAmount = Mathx.approach(tuckAmount, if (tuck) 1f else 0f, dt * 8f)
+        angularMomentum = DivePhysics.stepMomentum(
+            angularMomentum, tuckAmount, spinDirection(), dt, spec.maxSpin, DivePhysics.tuckResponse(spec),
+        )
         angularVel = DivePhysics.angularVelocity(angularMomentum, tuckAmount)
         bodyAngle += angularVel * dt
         rotation += angularVel * dt
@@ -291,12 +299,19 @@ class GameSession(
             crash("절벽 충돌!")
             return
         }
-        if (diverPos.y <= 0f) {
+        // Judge at the surface plane where the body first touches the water, not once the centre
+        // of mass is a metre under it.
+        if (diverPos.y <= DivePhysics.ENTRY_Y) {
             judgeEntry()
         }
     }
 
-    private fun spinDirection(): Int = if (angularMomentum < 0f) -1 else 1
+    /** +1 front flip, -1 back flip, 0 when the diver is not rotating (bomb). */
+    private fun spinDirection(): Int = when {
+        angularMomentum < -0.02f -> -1
+        angularMomentum > 0.02f -> 1
+        else -> 0
+    }
 
     private fun judgeEntry() {
         val errorDeg = Mathx.uprightErrorDegrees(bodyAngle)
@@ -307,6 +322,7 @@ class GameSession(
         splashX = diverPos.x
         splashStrength = Mathx.clamp(diverVel.length / 11f, 0.35f, 1.4f)
         splashAge = 0f
+        entryPoint = Vec3(diverPos.x, DivePhysics.ENTRY_Y, 0f)
 
         if (!inside) {
             crash("부표 밖 착수!")
@@ -342,6 +358,8 @@ class GameSession(
         phaseTimer = 0f
         tuck = false
         angularMomentum *= 0.45f
+        // The water swallows most of the impact; what is left is the glide under the surface.
+        diverVel = Vec3(diverVel.x * 0.45f, diverVel.y * 0.40f, 0f)
         emit(GameEvent.Splash)
         emit(GameEvent.Underwater)
         if (quality == EntryQuality.PERFECT) emit(GameEvent.Perfect)
@@ -350,13 +368,19 @@ class GameSession(
     /** The diver ploughs under the surface, slows down and floats back up. */
     private fun updateSubmerged(dt: Float) {
         val drag = exp(-2.8f * dt)
-        diverVel = Vec3(diverVel.x * drag, diverVel.y * drag + 5.5f * dt, 0f)
+        // Buoyancy grows with depth, so the plunge bottoms out naturally instead of sinking away.
+        val buoyancy = 4.5f + 3.5f * Math.max(0f, -diverPos.y)
+        diverVel = Vec3(diverVel.x * drag, diverVel.y * drag + buoyancy * dt, 0f)
         diverPos = diverPos + diverVel * dt
         submergedDepth = Math.min(submergedDepth, diverPos.y)
         bodyAngle += angularVel * dt * 0.25f
         angularVel *= exp(-3f * dt)
         tuckAmount = Mathx.approach(tuckAmount, 0f, dt * 4f)
-        if (phaseTimer > 1.35f) {
+        if (phaseTimer > SUBMERGE_DRIFT) {
+            // Smoothly rise to the surface for the cheer instead of teleporting out of frame.
+            diverPos = Vec3(diverPos.x, Mathx.approach(diverPos.y, 0.75f, dt * 2.6f), 0f)
+        }
+        if (phaseTimer > SUBMERGE_TIME) {
             phase = Phase.LANDED
             phaseTimer = 0f
             diverPos = Vec3(diverPos.x, 0.75f, 0f)
@@ -368,13 +392,15 @@ class GameSession(
     private fun crash(reason: String) {
         lastReason = reason
         lastScore = null
+        // Start the ragdoll where the body actually met the water so the splash reads in place.
+        entryPoint = Vec3(diverPos.x, DivePhysics.ENTRY_Y, 0f)
         val pose = Poser3.pose(
             if (tuckAmount > 0.5f) PoseKind.TUCK else PoseKind.LAYOUT,
-            Vec3(diverPos.x, 1.2f, 0f),
+            Vec3(diverPos.x, Math.max(diverPos.y, 0.4f), 0f),
             bodyAngle,
             spec,
         )
-        ragdoll = Ragdoll3.fromPose(pose, Vec3(diverVel.x * 0.55f, diverVel.y * 0.25f, 0f), angularVel * 0.7f, 0.5f)
+        ragdoll = Ragdoll3.fromPose(pose, Vec3(diverVel.x * 0.55f, diverVel.y * 0.28f, 0f), angularVel * 0.7f, 0.5f)
         phase = Phase.CRASHED
         phaseTimer = 0f
         splashX = diverPos.x
@@ -445,6 +471,21 @@ class GameSession(
 
     val isAirborne: Boolean get() = phase == Phase.FLYING
 
+    /** What the camera should keep in frame: the diver, or the tumbling body after a crash. */
+    val focusPoint: Vec3
+        get() = when (phase) {
+            Phase.CRASHED -> ragdoll?.centre ?: entryPoint
+            else -> diverPos
+        }
+
+    /** True while the impact splash is still fresh (drives the camera shake). */
+    val impactShake: Float
+        get() = when (phase) {
+            Phase.CRASHED -> Mathx.clamp(splashStrength * (1f - phaseTimer / 0.55f), 0f, 1.4f)
+            Phase.SUBMERGED -> Mathx.clamp(splashStrength * 0.45f * (1f - phaseTimer / 0.45f), 0f, 0.6f)
+            else -> 0f
+        }
+
     fun previewApex(): Float {
         val launch = DivePhysics.launchFromPlatform(power, step, spec, map.bounce)
         return DivePhysics.apexHeight(step, launch)
@@ -461,6 +502,15 @@ class GameSession(
         Phase.LANDED -> { advanceStep(); true }
         Phase.CRASHED -> { finishRun(); true }
         else -> false
+    }
+
+    companion object {
+        /** Seconds the aim gauge takes for a full 0 → 1 sweep. */
+        const val POWER_CYCLE = 1.05f
+        /** Seconds of underwater glide before the diver starts rising to the surface. */
+        const val SUBMERGE_DRIFT = 0.80f
+        /** Total time spent under the surface after a clean entry. */
+        const val SUBMERGE_TIME = 1.45f
     }
 
     fun trickBadges(): List<String> = progress.unlockedTricks

@@ -751,8 +751,8 @@ class GameView(context: Context) : FrameLayout(context) {
         u.text(canvas, "조작법", panel.centerX(), panel.top + u.px(76f), 44f, Palette.GOLD, Paint.Align.CENTER, u.titleFace)
         val lines = listOf(
             "1. 다이빙대에서 꾹 누르면 파워가 차요" to "점선 궤적을 보고 부표 사이로 떼면 도약!",
-            "2. 공중에서 다시 꾹 누르면 몸을 말아 회전" to "관성이 줄어 빠르게 뱅글뱅글 돕니다",
-            "3. 떼면 몸이 펴지며 회전이 강하게 감속" to "수직 입수 각도를 정밀하게 노려보세요",
+            "2. 공중에서 다시 꾹 누르면 몸을 말아 회전" to "관성이 줄어 초당 1.5바퀴 정도로 안정되게 돕니다",
+            "3. 떼면 몸이 펴지며 회전이 천천히 감속" to "남은 회전을 보며 수직 입수 각도를 노려보세요",
             "4. 트릭 칩을 눌러 앞돌기·뒤돌기·게이너·폭탄" to "4개 높이를 모두 성공하면 부표가 좁아져요",
         )
         var y = panel.top + u.px(150f)

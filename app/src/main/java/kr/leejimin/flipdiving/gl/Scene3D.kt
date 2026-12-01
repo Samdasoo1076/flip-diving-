@@ -196,7 +196,7 @@ class Scene3D {
         val aspect = width.toFloat() / height
         camera.update(session, dt, aspect)
         val projection = Mat4.perspective(SceneCamera.FOV_Y, aspect, 0.1f, 320f)
-        val view = Mat4.lookAt(camera.eye, camera.target, Vec3.UP)
+        val view = Mat4.lookAt(camera.eye, camera.viewTarget, Vec3.UP)
         val viewProjection = Mat4.multiply(projection, view)
         val theme = session.map.theme
 

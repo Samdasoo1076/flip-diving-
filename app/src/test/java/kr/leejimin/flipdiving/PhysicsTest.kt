@@ -22,7 +22,7 @@ class PhysicsTest {
     @Test
     fun launchVelocityMatchesPowerAndAngle() {
         val launch = DivePhysics.launch(0.5f, 45f, rookie, 1f)
-        val expectedSpeed = 6.2f + (12.5f - 6.2f) * 0.5f
+        val expectedSpeed = DivePhysics.MIN_SPEED + (DivePhysics.MAX_SPEED - DivePhysics.MIN_SPEED) * 0.5f
         assertEquals(expectedSpeed, launch.speed, 1e-3f)
         assertEquals(expectedSpeed * 0.70710678f, launch.vx, 1e-3f)
         assertEquals(expectedSpeed * 0.70710678f, launch.vy, 1e-3f)
@@ -50,16 +50,33 @@ class PhysicsTest {
     }
 
     @Test
-    fun trajectoryReturnsToWaterAtFlightTime() {
+    fun trajectoryMeetsTheSurfaceEntryPlaneAtFlightTime() {
         val step = Maps.CLIFF.steps[1]
         val launch = DivePhysics.launchFromPlatform(0.55f, step, rookie, 1f)
         val time = DivePhysics.flightTime(step, launch)
         val end = DivePhysics.positionAt(step, launch, time)
-        assertEquals(0f, end.y, 0.02f)
+        assertEquals(DivePhysics.ENTRY_Y, end.y, 0.02f)
         assertEquals(0f, end.z, 1e-5f)
         val start = DivePhysics.positionAt(step, launch, 0f)
         assertEquals(DivePhysics.STAND_X, start.x, 1e-4f)
         assertEquals(step.height + DivePhysics.BODY_RISE, start.y, 1e-3f)
+    }
+
+    @Test
+    fun everyJumpHasTimeForOneToThreeFlips() {
+        // Hang time from the lowest board to the highest cliff must allow a readable 1–3 flip dive.
+        val tuckFlipsPerSecond = DivePhysics.tuckSpinRate(rookie.maxSpin) / (2f * PI.toFloat())
+        for (map in Maps.all) {
+            for (step in map.steps) {
+                val power = DivePhysics.powerForDistance(step, step.zoneDistance, rookie, map.bounce)
+                val launch = DivePhysics.launchFromPlatform(power, step, rookie, map.bounce)
+                val air = DivePhysics.flightTime(step, launch)
+                val flips = air * tuckFlipsPerSecond
+                assertTrue("${map.id} ${step.height}m only ${air}s of air", air > 1.5f)
+                assertTrue("${map.id} ${step.height}m only $flips flips", flips > 1.2f)
+                assertTrue("${map.id} ${step.height}m ${flips} flips is too many", flips < 5.2f)
+            }
+        }
     }
 
     @Test
@@ -108,13 +125,84 @@ class PhysicsTest {
 }
 
 class SpinModelTest {
+    private fun revsPerSecond(omega: Float): Float = abs(omega) / (2f * PI.toFloat())
+
+    private fun settledTuckSpin(spec: kr.leejimin.flipdiving.core.DiverSpec): Float {
+        var momentum = DivePhysics.initialMomentum(spec, TrickKind.FRONT)
+        val dt = 1f / 120f
+        repeat(180) { momentum = DivePhysics.stepMomentum(momentum, 1f, 1, dt, spec.maxSpin, DivePhysics.tuckResponse(spec)) }
+        return DivePhysics.angularVelocity(momentum, 1f)
+    }
+
+    private fun spunUpThenReleased(spec: kr.leejimin.flipdiving.core.DiverSpec, holdSeconds: Float): Float {
+        var momentum = DivePhysics.initialMomentum(spec, TrickKind.FRONT)
+        val dt = 1f / 120f
+        repeat((holdSeconds / dt).toInt()) {
+            momentum = DivePhysics.stepMomentum(momentum, 1f, 1, dt, spec.maxSpin, DivePhysics.tuckResponse(spec))
+        }
+        repeat(180) { momentum = DivePhysics.stepMomentum(momentum, 0f, 1, dt, spec.maxSpin, DivePhysics.tuckResponse(spec)) }
+        return DivePhysics.angularVelocity(momentum, 0f)
+    }
+
+    @Test
+    fun tuckedSpinSitsInTheReadableOnePointFourToOnePointNineFlipsBand() {
+        for (spec in Divers.all) {
+            val revs = revsPerSecond(settledTuckSpin(spec))
+            assertTrue("${spec.id} tucked at $revs rev/s is too twitchy", revs <= 1.9f)
+            assertTrue("${spec.id} tucked at $revs rev/s is too slow", revs >= 1.3f)
+        }
+        // The reference diver lands in the middle of the briefed 1.4–1.85 flips/sec window.
+        val rookieRevs = revsPerSecond(settledTuckSpin(Divers.ROOKIE))
+        assertTrue("rookie $rookieRevs", rookieRevs in 1.4f..1.85f)
+    }
+
+    @Test
+    fun openingTheBodyBrakesToASlowAimableDrift() {
+        for (spec in Divers.all) {
+            val revs = revsPerSecond(spunUpThenReleased(spec, 1.2f))
+            assertTrue("${spec.id} still spins at $revs rev/s after opening", revs <= 0.55f)
+            assertTrue("${spec.id} stops dead at $revs rev/s", revs >= 0.2f)
+        }
+        val rookieRevs = revsPerSecond(spunUpThenReleased(Divers.ROOKIE, 1.2f))
+        assertTrue("rookie drift $rookieRevs", rookieRevs in 0.3f..0.5f)
+    }
+
+    @Test
+    fun spinNeverRunsAwayEvenIfThePlayerHoldsTuck() {
+        var momentum = DivePhysics.initialMomentum(Divers.NINJA, TrickKind.FRONT)
+        var peak = 0f
+        repeat(360) {
+            momentum = DivePhysics.stepMomentum(momentum, 1f, 1, 1f / 60f, Divers.NINJA.maxSpin)
+            peak = Math.max(peak, revsPerSecond(DivePhysics.angularVelocity(momentum, 1f)))
+        }
+        assertTrue("held tuck peaked at $peak rev/s", peak < 2.1f)
+    }
+
+    @Test
+    fun tuckSpinArrivesWithinAFewTenthsOfASecond() {
+        var momentum = DivePhysics.initialMomentum(Divers.ROOKIE, TrickKind.FRONT)
+        val target = DivePhysics.tuckSpinRate(Divers.ROOKIE.maxSpin)
+        var elapsed = 0f
+        val dt = 1f / 120f
+        while (elapsed < 1f && DivePhysics.angularVelocity(momentum, 1f) < target * 0.9f) {
+            momentum = DivePhysics.stepMomentum(
+                momentum, 1f, 1, dt, Divers.ROOKIE.maxSpin, DivePhysics.tuckResponse(Divers.ROOKIE),
+            )
+            elapsed += dt
+        }
+        assertTrue("tuck took ${elapsed}s to reach the spin rate", elapsed < 0.45f)
+    }
+
     @Test
     fun tuckingMultipliesSpinFromTheSameMomentum() {
         val momentum = 20f
         val layout = DivePhysics.angularVelocity(momentum, 0f)
         val tuck = DivePhysics.angularVelocity(momentum, 1f)
         assertEquals(DivePhysics.INERTIA_LAYOUT / DivePhysics.INERTIA_TUCK, tuck / layout, 0.01f)
-        assertTrue("tucked spin should be much faster", tuck > layout * 3f)
+        // The inertia ratio stays in the readable 2.0–2.3x window (it used to be 3.6x).
+        val ratio = DivePhysics.INERTIA_LAYOUT / DivePhysics.INERTIA_TUCK
+        assertTrue("inertia ratio $ratio", ratio in 2.0f..2.3f)
+        assertTrue("tucked spin should be faster", tuck > layout * 1.9f)
     }
 
     @Test
@@ -127,16 +215,24 @@ class SpinModelTest {
 
     @Test
     fun openingUpBrakesHard() {
-        var momentum = 34f
-        repeat(40) { momentum = DivePhysics.stepMomentum(momentum, 0f, 1, 1f / 60f) }
-        assertTrue("layout should brake towards zero, was $momentum", abs(momentum) < 8f)
+        var momentum = DivePhysics.INERTIA_LAYOUT * DivePhysics.tuckSpinRate(Divers.ROOKIE.maxSpin)
+        repeat(40) { momentum = DivePhysics.stepMomentum(momentum, 0f, 1, 1f / 60f, Divers.ROOKIE.maxSpin) }
+        val omega = abs(DivePhysics.angularVelocity(momentum, 0f))
+        assertTrue("layout should brake towards the drift, was $omega rad/s", omega < 3.2f)
     }
 
     @Test
     fun stayingTuckedKeepsAndBuildsSpin() {
-        var momentum = 20f
-        repeat(30) { momentum = DivePhysics.stepMomentum(momentum, 1f, 1, 1f / 60f) }
-        assertTrue("tuck should not lose spin, was $momentum", momentum > 20f)
+        var momentum = DivePhysics.initialMomentum(Divers.ROOKIE, TrickKind.FRONT)
+        repeat(30) { momentum = DivePhysics.stepMomentum(momentum, 1f, 1, 1f / 60f, Divers.ROOKIE.maxSpin) }
+        assertTrue("tuck should build spin, was $momentum", abs(momentum) > abs(DivePhysics.initialMomentum(Divers.ROOKIE, TrickKind.FRONT)))
+    }
+
+    @Test
+    fun bombNeverStartsSpinning() {
+        var momentum = DivePhysics.initialMomentum(Divers.ROOKIE, TrickKind.BOMB)
+        repeat(60) { momentum = DivePhysics.stepMomentum(momentum, 1f, 0, 1f / 60f, Divers.ROOKIE.maxSpin) }
+        assertEquals(0f, momentum, 1e-5f)
     }
 
     @Test
@@ -187,11 +283,18 @@ class EntryJudgeTest {
     @Test
     fun qualityWindowsFollowStability() {
         assertEquals(EntryQuality.PERFECT, EntryJudge.quality(4f, 1f))
-        assertEquals(EntryQuality.GOOD, EntryJudge.quality(12f, 1f))
-        assertEquals(EntryQuality.OK, EntryJudge.quality(25f, 1f))
+        assertEquals(EntryQuality.PERFECT, EntryJudge.quality(11.5f, 1f))
+        assertEquals(EntryQuality.GOOD, EntryJudge.quality(13f, 1f))
+        assertEquals(EntryQuality.GOOD, EntryJudge.quality(23f, 1f))
+        assertEquals(EntryQuality.OK, EntryJudge.quality(30f, 1f))
         assertEquals(EntryQuality.FAIL, EntryJudge.quality(45f, 1f))
-        assertEquals(EntryQuality.GOOD, EntryJudge.quality(8.5f, Divers.NINJA.stability))
-        assertEquals(EntryQuality.PERFECT, EntryJudge.quality(8.5f, Divers.PENGUIN.stability))
+        // Perfect window is 12° x stability, good 24°, ok 40°.
+        assertEquals(12f, EntryJudge.PERFECT_DEG, 1e-4f)
+        assertEquals(24f, EntryJudge.GOOD_DEG, 1e-4f)
+        assertEquals(40f, EntryJudge.OK_DEG, 1e-4f)
+        // Ninja (0.88 stability) turns 11° into GOOD while the penguin suit still calls it PERFECT.
+        assertEquals(EntryQuality.GOOD, EntryJudge.quality(11f, Divers.NINJA.stability))
+        assertEquals(EntryQuality.PERFECT, EntryJudge.quality(11f, Divers.PENGUIN.stability))
     }
 
     @Test
