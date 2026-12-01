@@ -106,6 +106,17 @@ object DivePhysics {
 
     fun entryAngleDegrees(bodyAngle: Float): Float = Mathx.uprightErrorDegrees(bodyAngle)
 
+    /**
+     * Centre-of-mass height where the body actually touches the water for a given attitude: a
+     * vertical diver meets the surface with the whole body length under the centroid, a flat one
+     * almost at the centroid. Used to call the entry at the right instant for every angle.
+     */
+    fun entryHeight(bodyAngle: Float): Float {
+        val c = abs(cos(bodyAngle))
+        val s = abs(sin(bodyAngle))
+        return (0.72f * c + 0.14f * s).coerceIn(0.28f, 0.80f)
+    }
+
     // ---- spin model --------------------------------------------------------------------
 
     fun inertia(tuckAmount: Float): Float =

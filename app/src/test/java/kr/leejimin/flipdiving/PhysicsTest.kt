@@ -298,6 +298,17 @@ class EntryJudgeTest {
     }
 
     @Test
+    fun flatEntriesAreJudgedCloserToTheWaterThanVerticalOnes() {
+        val vertical = DivePhysics.entryHeight(0f)
+        val angled = DivePhysics.entryHeight((Math.toRadians(35.0)).toFloat())
+        val flat = DivePhysics.entryHeight((Math.PI / 2).toFloat())
+        assertTrue("flat $flat should be lowest", flat < angled)
+        assertTrue("angled $angled should be below vertical", angled < vertical)
+        // A vertical diver is judged at roughly the predicted landing plane.
+        assertEquals(DivePhysics.ENTRY_Y, vertical, 0.04f)
+    }
+
+    @Test
     fun headFirstIsDetectedAtBothOrientations() {
         assertTrue(EntryJudge.headFirst(PI.toFloat()))
         assertTrue(!EntryJudge.headFirst(0f))

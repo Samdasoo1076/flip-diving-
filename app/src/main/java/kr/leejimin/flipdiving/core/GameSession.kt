@@ -300,8 +300,8 @@ class GameSession(
             return
         }
         // Judge at the surface plane where the body first touches the water, not once the centre
-        // of mass is a metre under it.
-        if (diverPos.y <= DivePhysics.ENTRY_Y) {
+        // of mass is a metre under it. Flat dives meet the water sooner than vertical ones.
+        if (diverPos.y <= DivePhysics.entryHeight(bodyAngle)) {
             judgeEntry()
         }
     }

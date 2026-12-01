@@ -349,7 +349,7 @@ class SessionTest {
         assertEquals(Phase.SUBMERGED, session.phase)
         // The centre of mass was still at the surface plane when the entry was called, instead of
         // a metre under the water as in v2.0.0.
-        assertTrue("judged at y=$lastY", lastY >= DivePhysics.ENTRY_Y - 0.01f)
+        assertTrue("judged at y=$lastY", lastY >= DivePhysics.entryHeight(0f) - 0.01f)
         assertTrue("judged at y=$lastY", lastY < DivePhysics.ENTRY_Y + 0.35f)
         assertEquals(DivePhysics.ENTRY_Y, session.entryPoint.y, 0.02f)
         assertEquals(session.splashX, session.entryPoint.x, 0.02f)
